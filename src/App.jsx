@@ -1826,6 +1826,7 @@ const HR_DOCUMENTS = [
   { name: "Contrat de travail", file: "contrat-de-travail.pdf", desc: "Modèle de contrat à remplir pour chaque nouvel(le) employé(e)." },
   { name: "Fiche d'évaluation du personnel", file: "fiche-evaluation.pdf", desc: "Grille de notation périodique pour les primes et suivis." },
   { name: "En-tête / Papier à lettre", file: "entete.pdf", desc: "Modèle vierge avec logo, adresse et téléphones, pour rédiger d'autres documents officiels." },
+  { name: "Guide d'utilisation du système", file: "guide-utilisation.pdf", desc: "Explique chaque fonction du site : pointage, vêtements, bilan, impression, WhatsApp, comptes, etc." },
 ];
 
 function DocumentsRHPanel() {
@@ -1835,7 +1836,7 @@ function DocumentsRHPanel() {
         <FileText size={16} style={{ color: ORANGE_DEEP }} />
         <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Documents RH</p>
       </div>
-      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
         {HR_DOCUMENTS.map((doc) => (
           <a
             key={doc.file}
