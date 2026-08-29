@@ -4,7 +4,7 @@ import {
   Users, BarChart3, Lock, Plus, Trash2, LogIn, LogOut, Search,
   MapPin, Shirt, Sparkles, Star, ChevronRight, X, Megaphone,
   ClipboardList, TimerReset, PackageCheck, PackageOpen, Eye, EyeOff,
-  CalendarDays, Building2
+  CalendarDays, Building2, FileText, Download
 } from "lucide-react";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend
@@ -118,6 +118,72 @@ function downloadCSV(filename, rows) {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+/* ---------------------------- Types de vêtements --------------------------
+   Liste utilisée dans l'Espace Employé pour ventiler les vêtements reçus et
+   livrés par type. Ajoutez/retirez des types ici si besoin — un seul
+   endroit à modifier.
+--------------------------------------------------------------------------- */
+const GARMENT_TYPES = [
+  "Chemise",
+  "Pantalon",
+  "Veste / Veston",
+  "Robe",
+  "Costume / Tailleur",
+  "Jupe",
+  "Manteau",
+  "Uniforme scolaire",
+  "Linge de maison",
+  "Autre",
+];
+
+/* -------------------------------- Impression -------------------------------
+   Ouvre une fenêtre d'impression propre pour un rapport. La date/heure
+   d'impression est calculée au moment du clic (jamais stockée) et affichée
+   en en-tête, comme demandé : chaque impression porte sa propre date.
+   sections: [{ heading, columns, rows }]
+--------------------------------------------------------------------------- */
+function printReport(title, sections) {
+  const printDate = new Date().toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
+  const win = window.open("", "_blank", "width=900,height=700");
+  if (!win) return;
+  const esc = (v) => String(v ?? "");
+  const styles = `
+    body { font-family: Arial, Helvetica, sans-serif; padding: 28px; color: #211F2E; }
+    h1 { font-size: 18px; margin: 0 0 2px; color: #12114F; }
+    h2 { font-size: 14px; margin: 22px 0 8px; color: #12114F; }
+    .meta { font-size: 12px; color: #6D6B7C; margin-bottom: 18px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { border: 1px solid #E4E2EE; padding: 6px 9px; text-align: left; }
+    th { background: #ECEDFB; color: #12114F; }
+    tr:last-child td { font-weight: 600; }
+    @media print { body { padding: 12px; } }
+  `;
+  const sectionsHtml = sections
+    .map(
+      (s) => `
+        <h2>${esc(s.heading)}</h2>
+        <table>
+          <thead><tr>${s.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+          <tbody>${s.rows.map((r) => `<tr>${r.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
+        </table>
+      `
+    )
+    .join("");
+  win.document.write(`
+    <html>
+      <head><title>${esc(title)}</title><style>${styles}</style></head>
+      <body>
+        <h1>Élégance Dry Cleaning</h1>
+        <p class="meta">${esc(title)} — Imprimé le ${esc(printDate)}</p>
+        ${sectionsHtml}
+      </body>
+    </html>
+  `);
+  win.document.close();
+  win.focus();
+  win.print();
 }
 
 /* ---------------------------- Persistence hook ---------------------------
@@ -894,17 +960,29 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
     setClockLogs([entry, ...clockLogs]);
   };
 
-  const [received, setReceived] = useState("");
-  const [delivered, setDelivered] = useState("");
+  const emptyTypeCounts = () => Object.fromEntries(GARMENT_TYPES.map((t) => [t, { received: "", delivered: "" }]));
+  const [typeCounts, setTypeCounts] = useState(emptyTypeCounts());
   const [montant, setMontant] = useState("");
   const [savedMsg, setSavedMsg] = useState(false);
+
+  const setTypeValue = (type, field, value) => {
+    setTypeCounts((prev) => ({ ...prev, [type]: { ...prev[type], [field]: value } }));
+  };
 
   const logGarments = (e) => {
     e.preventDefault();
     if (!activeName) return;
-    const r = parseInt(received || "0", 10);
-    const d = parseInt(delivered || "0", 10);
-    const m = parseFloat(montant || "0");
+    const items = {};
+    let r = 0;
+    let d = 0;
+    GARMENT_TYPES.forEach((t) => {
+      const tr = parseInt(typeCounts[t]?.received || "0", 10) || 0;
+      const td = parseInt(typeCounts[t]?.delivered || "0", 10) || 0;
+      if (tr || td) items[t] = { received: tr, delivered: td };
+      r += tr;
+      d += td;
+    });
+    const m = parseFloat(montant || "0") || 0;
     if (!r && !d && !m) return;
     const entry = {
       id: uid(),
@@ -913,11 +991,11 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
       received: r,
       delivered: d,
       amount: m,
+      items,
       timestamp: Date.now(),
     };
     setGarmentLogs([entry, ...garmentLogs]);
-    setReceived("");
-    setDelivered("");
+    setTypeCounts(emptyTypeCounts());
     setMontant("");
     setSavedMsg(true);
     setTimeout(() => setSavedMsg(false), 2500);
@@ -1010,33 +1088,40 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
 
           {/* Garment log */}
           <TicketCard accent={ORANGE}>
-            <p className="font-bold mb-3" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Vêtements du jour</p>
+            <p className="font-bold mb-1" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Vêtements du jour</p>
+            <p className="text-xs mb-3" style={{ color: INK_SOFT }}>Indiquez, pour chaque type, le nombre reçu et livré.</p>
             <form onSubmit={logGarments} className="space-y-3">
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Reçus">
-                  <div className="relative">
-                    <PackageOpen size={15} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: INK_SOFT }} />
-                    <input
-                      type="number" min="0" value={received}
-                      onChange={(e) => setReceived(e.target.value)}
-                      className="w-full rounded-lg pl-9 pr-3 py-2.5 text-sm outline-none border"
-                      style={{ borderColor: "#E4E2EE" }}
-                      placeholder="0"
-                    />
-                  </div>
-                </Field>
-                <Field label="Livrés">
-                  <div className="relative">
-                    <PackageCheck size={15} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: INK_SOFT }} />
-                    <input
-                      type="number" min="0" value={delivered}
-                      onChange={(e) => setDelivered(e.target.value)}
-                      className="w-full rounded-lg pl-9 pr-3 py-2.5 text-sm outline-none border"
-                      style={{ borderColor: "#E4E2EE" }}
-                      placeholder="0"
-                    />
-                  </div>
-                </Field>
+              <div>
+                <div className="grid grid-cols-[1fr_64px_64px] gap-2 items-center mb-1.5 px-0.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: INK_SOFT }}>Type</span>
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-center flex items-center justify-center gap-1" style={{ color: INK_SOFT }}>
+                    <PackageOpen size={11} /> Reçus
+                  </span>
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-center flex items-center justify-center gap-1" style={{ color: INK_SOFT }}>
+                    <PackageCheck size={11} /> Livrés
+                  </span>
+                </div>
+                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                  {GARMENT_TYPES.map((t) => (
+                    <div key={t} className="grid grid-cols-[1fr_64px_64px] gap-2 items-center">
+                      <span className="text-xs truncate" style={{ color: INK }} title={t}>{t}</span>
+                      <input
+                        type="number" min="0" value={typeCounts[t]?.received}
+                        onChange={(e) => setTypeValue(t, "received", e.target.value)}
+                        className="w-full rounded-lg px-2 py-1.5 text-xs text-center outline-none border"
+                        style={{ borderColor: "#E4E2EE" }}
+                        placeholder="0"
+                      />
+                      <input
+                        type="number" min="0" value={typeCounts[t]?.delivered}
+                        onChange={(e) => setTypeValue(t, "delivered", e.target.value)}
+                        className="w-full rounded-lg px-2 py-1.5 text-xs text-center outline-none border"
+                        style={{ borderColor: "#E4E2EE" }}
+                        placeholder="0"
+                      />
+                    </div>
+                  ))}
+                </div>
               </div>
               <Field label="Prix / montant reçu (HTG)">
                 <div className="relative">
@@ -1149,6 +1234,10 @@ function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setP
 
       <div className="mt-8">
         <EmployeesPanel employees={employees} setEmployees={setEmployees} />
+      </div>
+
+      <div className="mt-8">
+        <DocumentsRHPanel />
       </div>
     </div>
   );
@@ -1294,14 +1383,26 @@ function GarmentsChart({ garmentLogs }) {
         <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>
           Vêtements — 7 derniers jours
         </p>
-        <button
-          onClick={() => downloadCSV(`vetements_${todayStr()}.csv`, [...garmentLogs].sort((a, b) => b.timestamp - a.timestamp).map((g) => ({
-            Employé: g.employee, Date: g.date, Reçus: g.received, Livrés: g.delivered, "Montant (HTG)": g.amount || 0,
-          })))}
-          className="text-xs font-semibold" style={{ color: NAVY }}
-        >
-          Exporter CSV
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() =>
+              printReport("Vêtements — 7 derniers jours", [
+                { heading: "Résumé", columns: ["Date", "Reçus", "Livrés"], rows: data.map((d) => [d.date, d.Reçus, d.Livrés]) },
+              ])
+            }
+            className="text-xs font-semibold" style={{ color: ORANGE_DEEP }}
+          >
+            Imprimer
+          </button>
+          <button
+            onClick={() => downloadCSV(`vetements_${todayStr()}.csv`, [...garmentLogs].sort((a, b) => b.timestamp - a.timestamp).map((g) => ({
+              Employé: g.employee, Date: g.date, Reçus: g.received, Livrés: g.delivered, "Montant (HTG)": g.amount || 0,
+            })))}
+            className="text-xs font-semibold" style={{ color: NAVY }}
+          >
+            Exporter CSV
+          </button>
+        </div>
       </div>
       <div style={{ width: "100%", height: 260 }}>
         <ResponsiveContainer>
@@ -1326,11 +1427,18 @@ function DailyReportPanel({ garmentLogs }) {
   const days = useMemo(() => {
     const byDay = {};
     garmentLogs.forEach((g) => {
-      if (!byDay[g.date]) byDay[g.date] = { date: g.date, received: 0, delivered: 0, amount: 0, entries: [] };
+      if (!byDay[g.date]) byDay[g.date] = { date: g.date, received: 0, delivered: 0, amount: 0, entries: [], types: {} };
       byDay[g.date].received += g.received || 0;
       byDay[g.date].delivered += g.delivered || 0;
       byDay[g.date].amount += g.amount || 0;
       byDay[g.date].entries.push(g);
+      if (g.items) {
+        Object.entries(g.items).forEach(([type, c]) => {
+          if (!byDay[g.date].types[type]) byDay[g.date].types[type] = { received: 0, delivered: 0 };
+          byDay[g.date].types[type].received += c.received || 0;
+          byDay[g.date].types[type].delivered += c.delivered || 0;
+        });
+      }
     });
     return Object.values(byDay).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 30);
   }, [garmentLogs]);
@@ -1339,6 +1447,19 @@ function DailyReportPanel({ garmentLogs }) {
     () => days.reduce((acc, d) => ({ received: acc.received + d.received, delivered: acc.delivered + d.delivered, amount: acc.amount + d.amount }), { received: 0, delivered: 0, amount: 0 }),
     [days]
   );
+
+  // Ventilation par type de vêtement, cumulée sur toute la période affichée.
+  const typeTotals = useMemo(() => {
+    const totals = {};
+    days.forEach((d) => {
+      Object.entries(d.types).forEach(([type, c]) => {
+        if (!totals[type]) totals[type] = { received: 0, delivered: 0 };
+        totals[type].received += c.received;
+        totals[type].delivered += c.delivered;
+      });
+    });
+    return totals;
+  }, [days]);
 
   const exportReport = () => {
     downloadCSV(`bilan_journalier_${todayStr()}.csv`, days.map((d) => ({
@@ -1349,6 +1470,19 @@ function DailyReportPanel({ garmentLogs }) {
     })));
   };
 
+  const printAction = () => {
+    const mainRows = days.map((d) => [fmtDateHuman(d.date), d.received, d.delivered, fmtMoney(d.amount)]);
+    mainRows.push(["Total", grandTotal.received, grandTotal.delivered, fmtMoney(grandTotal.amount)]);
+    const typeRows = Object.entries(typeTotals).map(([type, c]) => [type, c.received, c.delivered]);
+    const sections = [
+      { heading: "Bilan par jour (30 derniers jours)", columns: ["Date", "Reçus", "Livrés", "Recette"], rows: mainRows },
+    ];
+    if (typeRows.length > 0) {
+      sections.push({ heading: "Répartition par type de vêtement", columns: ["Type", "Reçus", "Livrés"], rows: typeRows });
+    }
+    printReport("Bilan quotidien", sections);
+  };
+
   return (
     <div className="bg-white rounded-2xl p-5" style={{ boxShadow: "0 1px 2px rgba(18,17,79,0.05)" }}>
       <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
@@ -1356,8 +1490,25 @@ function DailyReportPanel({ garmentLogs }) {
           <CalendarDays size={16} style={{ color: ORANGE_DEEP }} />
           <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Bilan quotidien — 30 derniers jours</p>
         </div>
-        <button onClick={exportReport} className="text-xs font-semibold" style={{ color: NAVY }}>Exporter le bilan (CSV)</button>
+        <div className="flex items-center gap-3">
+          <button onClick={printAction} className="text-xs font-semibold" style={{ color: ORANGE_DEEP }}>Imprimer</button>
+          <button onClick={exportReport} className="text-xs font-semibold" style={{ color: NAVY }}>Exporter le bilan (CSV)</button>
+        </div>
       </div>
+
+      {Object.keys(typeTotals).length > 0 && (
+        <div className="mb-4 flex flex-wrap gap-2">
+          {Object.entries(typeTotals).map(([type, c]) => (
+            <span
+              key={type}
+              className="text-[11px] px-2.5 py-1 rounded-full"
+              style={{ background: NAVY_TINT, color: NAVY }}
+            >
+              {type}: {c.received} reçus · {c.delivered} livrés
+            </span>
+          ))}
+        </div>
+      )}
 
       {days.length === 0 ? (
         <p className="text-sm" style={{ color: INK_SOFT }}>Aucune donnée enregistrée pour le moment.</p>
@@ -1399,11 +1550,22 @@ function DailyReportPanel({ garmentLogs }) {
                             {d.entries
                               .sort((a, b) => b.timestamp - a.timestamp)
                               .map((e) => (
-                                <div key={e.id} className="flex items-center justify-between text-xs">
-                                  <span style={{ color: INK }}>{e.employee} · {fmtTime(e.timestamp)}</span>
-                                  <span style={{ color: INK_SOFT }}>
-                                    {e.received} reçus · {e.delivered} livrés · {fmtMoney(e.amount)}
-                                  </span>
+                                <div key={e.id}>
+                                  <div className="flex items-center justify-between text-xs">
+                                    <span style={{ color: INK }}>{e.employee} · {fmtTime(e.timestamp)}</span>
+                                    <span style={{ color: INK_SOFT }}>
+                                      {e.received} reçus · {e.delivered} livrés · {fmtMoney(e.amount)}
+                                    </span>
+                                  </div>
+                                  {e.items && Object.keys(e.items).length > 0 && (
+                                    <div className="pl-3 mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5">
+                                      {Object.entries(e.items).map(([type, c]) => (
+                                        <span key={type} className="text-[10.5px]" style={{ color: INK_SOFT }}>
+                                          {type}: {c.received}/{c.delivered}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
                               ))}
                           </div>
@@ -1452,6 +1614,11 @@ function AttendancePanel({ clockLogs }) {
     downloadCSV(`presence_${todayStr()}.csv`, rowsOut);
   };
 
+  const printAction = () => {
+    const rowsOut = rows.map(([emp, t]) => [emp, t.in ? fmtTime(t.in) : "—", t.out ? fmtTime(t.out) : "—"]);
+    printReport("Présence — aujourd'hui", [{ heading: "Pointages du jour", columns: ["Employé", "Arrivée", "Départ"], rows: rowsOut }]);
+  };
+
   return (
     <div className="bg-white rounded-2xl p-5" style={{ boxShadow: "0 1px 2px rgba(18,17,79,0.05)" }}>
       <div className="flex items-center justify-between mb-4">
@@ -1459,7 +1626,10 @@ function AttendancePanel({ clockLogs }) {
           <TimerReset size={16} style={{ color: ORANGE_DEEP }} />
           <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Présence — aujourd'hui</p>
         </div>
-        <button onClick={exportAll} className="text-xs font-semibold" style={{ color: NAVY }}>Exporter CSV</button>
+        <div className="flex items-center gap-3">
+          <button onClick={printAction} className="text-xs font-semibold" style={{ color: ORANGE_DEEP }}>Imprimer</button>
+          <button onClick={exportAll} className="text-xs font-semibold" style={{ color: NAVY }}>Exporter CSV</button>
+        </div>
       </div>
       {rows.length === 0 ? (
         <p className="text-sm" style={{ color: INK_SOFT }}>Aucun pointage aujourd'hui.</p>
@@ -1504,15 +1674,31 @@ function RequestsPanel({ requests, setRequests }) {
           <ClipboardList size={16} style={{ color: ORANGE_DEEP }} />
           <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Demandes clients</p>
         </div>
-        <button
-          onClick={() => downloadCSV(`demandes_${todayStr()}.csv`, requests.map((r) => ({
-            Ticket: ticketNumber(r.id), Nom: r.name, Téléphone: r.phone, Type: r.type, Message: r.message, Statut: r.status,
-            Date: new Date(r.createdAt).toLocaleString("fr-FR"),
-          })))}
-          className="text-xs font-semibold" style={{ color: NAVY }}
-        >
-          Exporter CSV
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() =>
+              printReport("Demandes clients", [
+                {
+                  heading: "Demandes",
+                  columns: ["Ticket", "Nom", "Téléphone", "Type", "Statut"],
+                  rows: requests.map((r) => [ticketNumber(r.id), r.name, r.phone, r.type, r.status]),
+                },
+              ])
+            }
+            className="text-xs font-semibold" style={{ color: ORANGE_DEEP }}
+          >
+            Imprimer
+          </button>
+          <button
+            onClick={() => downloadCSV(`demandes_${todayStr()}.csv`, requests.map((r) => ({
+              Ticket: ticketNumber(r.id), Nom: r.name, Téléphone: r.phone, Type: r.type, Message: r.message, Statut: r.status,
+              Date: new Date(r.createdAt).toLocaleString("fr-FR"),
+            })))}
+            className="text-xs font-semibold" style={{ color: NAVY }}
+          >
+            Exporter CSV
+          </button>
+        </div>
       </div>
       {requests.length === 0 ? (
         <p className="text-sm" style={{ color: INK_SOFT }}>Aucune demande pour le moment.</p>
@@ -1550,6 +1736,48 @@ function RequestsPanel({ requests, setRequests }) {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/* -------------------------------- Documents RH -----------------------------
+   Documents de référence pour le gérant : règlement intérieur, contrat de
+   travail, fiche d'évaluation. Fichiers PDF statiques dans /public/documents
+   (pas intégrés dans le code, pour ne pas alourdir le site).
+--------------------------------------------------------------------------- */
+const HR_DOCUMENTS = [
+  { name: "Règlement intérieur", file: "reglement-interne.pdf", desc: "Règles de fonctionnement, horaires, discipline, sanctions." },
+  { name: "Contrat de travail", file: "contrat-de-travail.pdf", desc: "Modèle de contrat à remplir pour chaque nouvel(le) employé(e)." },
+  { name: "Fiche d'évaluation du personnel", file: "fiche-evaluation.pdf", desc: "Grille de notation périodique pour les primes et suivis." },
+];
+
+function DocumentsRHPanel() {
+  return (
+    <div className="bg-white rounded-2xl p-5" style={{ boxShadow: "0 1px 2px rgba(18,17,79,0.05)" }}>
+      <div className="flex items-center gap-2 mb-4">
+        <FileText size={16} style={{ color: ORANGE_DEEP }} />
+        <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Documents RH</p>
+      </div>
+      <div className="grid sm:grid-cols-3 gap-3">
+        {HR_DOCUMENTS.map((doc) => (
+          <a
+            key={doc.file}
+            href={`/documents/${doc.file}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            download
+            className="flex flex-col gap-2 p-4 rounded-xl border transition-colors hover:border-current"
+            style={{ borderColor: "#E4E2EE" }}
+          >
+            <div className="flex items-center justify-between">
+              <FileText size={18} style={{ color: NAVY }} />
+              <Download size={14} style={{ color: INK_SOFT }} />
+            </div>
+            <p className="text-sm font-semibold" style={{ color: INK }}>{doc.name}</p>
+            <p className="text-xs" style={{ color: INK_SOFT }}>{doc.desc}</p>
+          </a>
+        ))}
+      </div>
     </div>
   );
 }
