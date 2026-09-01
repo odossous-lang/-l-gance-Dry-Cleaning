@@ -1829,6 +1829,7 @@ const HR_DOCUMENTS = [
   { name: "Contrat de travail", file: "contrat-de-travail.pdf", desc: "Modèle de contrat à remplir pour chaque nouvel(le) employé(e)." },
   { name: "Fiche d'évaluation du personnel", file: "fiche-evaluation.pdf", desc: "Grille de notation périodique pour les primes et suivis." },
   { name: "En-tête / Papier à lettre", file: "entete.pdf", desc: "Modèle vierge avec logo, adresse et téléphones, pour rédiger d'autres documents officiels." },
+  { name: "Guide d'utilisation", file: "guide-utilisation.pdf", desc: "Guide complet du système de gestion : accueil, pointage, tableau de bord, impression." },
 ];
 
 function DocumentsRHPanel() {
