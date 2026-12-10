@@ -934,7 +934,9 @@ function StockPanel({ products, setProducts, movements, addMovement }) {
    Le solde est TOUJOURS calculé à partir de l'historique.
 --------------------------------------------------------------------------- */
 const PETTY_CASH_DEFAULTS = { ceiling: 20000, alert: 5000 }; // HTG, modifiables par le gérant
-const PETTY_CASH_CATEGORIES = ["Transport", "Produits d'entretien", "Réparation", "Repas", "Fournitures", "Autre"];
+// Petites dépenses courantes. Les produits suivis dans la gestion de stock (cerceaux, Niagara spray,
+// rouleaux de plastique…) ne passent PAS par la petite caisse : le gérant les remplace.
+const PETTY_CASH_CATEGORIES = ["Transport", "Repas", "Réparation", "Petit achat (autre produit)", "Autre"];
 
 function pettyBalance(entries) {
   return entries.reduce((s, e) => s + (e.type === "in" ? 1 : -1) * (Number(e.amount) || 0), 0);
@@ -993,7 +995,9 @@ function PettyCashEmployeePanel({ entries, addEntry, cfg, employeeName }) {
         <Wallet size={16} style={{ color: ORANGE_DEEP }} />
         <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Petite caisse</p>
       </div>
-      <p className="text-xs mb-3" style={{ color: INK_SOFT }}>Notez chaque dépense faite avec la petite caisse. Seul le gérant peut alimenter la caisse.</p>
+      <p className="text-xs mb-3" style={{ color: INK_SOFT }}>
+        Pour les petites dépenses uniquement. Les produits du stock (cerceaux, Niagara spray, rouleaux de plastique) ne se paient pas ici : c'est le gérant qui les remplace. Seul le gérant peut alimenter la caisse.
+      </p>
       <PettyCashAlert balance={balance} cfg={cfg} forEmployee />
       <div className="rounded-xl p-3 mb-3 flex items-center justify-between" style={{ background: NAVY_TINT }}>
         <span className="text-xs" style={{ color: INK_SOFT }}>Solde disponible</span>
@@ -1112,6 +1116,10 @@ function PettyCashPanel({ entries, addEntry, cfg, setCfg }) {
           <button onClick={exportCsv} className="text-xs font-semibold" style={{ color: NAVY }}>Exporter CSV</button>
         </div>
       </div>
+
+      <p className="text-xs mb-3" style={{ color: INK_SOFT }}>
+        Caisse réservée aux petites dépenses des employés, hors produits du stock (cerceaux, Niagara spray, rouleaux de plastique), dont le renouvellement reste à la charge du gérant.
+      </p>
 
       <PettyCashAlert balance={balance} cfg={cfg} />
 
