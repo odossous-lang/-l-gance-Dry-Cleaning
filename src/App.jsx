@@ -415,6 +415,7 @@ export default function EleganceSystem() {
   const [pettyCash, addPettyCash] = useAppendLog("edc:petty-cash");
   const [pettyConfig, setPettyConfig] = useSharedList("edc:petty-cash-config", PETTY_CASH_DEFAULTS);
   const [payroll, addPayroll] = useAppendLog("edc:payroll");
+  const [hrLetters, addHrLetter] = useAppendLog("edc:hr-letters");
   const [payrollConfig, setPayrollConfig] = useSharedList("edc:payroll-config", PAYROLL_DEFAULTS);
 
   return (
@@ -468,6 +469,8 @@ export default function EleganceSystem() {
           addPayroll={addPayroll}
           payrollConfig={payrollConfig}
           setPayrollConfig={setPayrollConfig}
+          hrLetters={hrLetters}
+          addHrLetter={addHrLetter}
         />
       )}
       <Footer />
@@ -1404,6 +1407,174 @@ function PayrollPanel({ employees, entries, addEntry, cfg, setCfg }) {
   );
 }
 
+/* ============================ LETTRES DISCIPLINAIRES ========================
+   Réservé au gérant. Génère une lettre officielle (en-tête Élégance, référence,
+   accusé de réception à signer) selon la gradation prévue par le règlement
+   interne : avertissement, blâme, suspension. Chaque lettre est conservée dans
+   un historique par employé (rien n'est supprimé : une annulation ajoute une
+   ligne). La lettre doit être relue par la direction avant remise.
+--------------------------------------------------------------------------- */
+const HR_ARTICLES = [
+  "2. Horaires et présence", "3. Tenue et hygiène", "4. Règles de travail et utilisation des équipements",
+  "5. Sécurité et propreté", "6. Discipline et comportement", "7. Rémunération et avantages",
+  "9. Communication interne", "11. Gestion des clients et responsabilité",
+];
+const HR_KINDS = { avertissement: "Avertissement", blame: "Blâme", suspension: "Suspension" };
+
+function openHrLetterPrint(l) {
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+  const long = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" }) : "____/____/______");
+  const kind = HR_KINDS[l.kind] || "Sanction";
+  const printDate = new Date().toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
+  const sanction = {
+    avertissement: "Cet <b>avertissement</b> est la première étape des sanctions progressives prévues à l’article 8 du règlement interne. Nous attendons de votre part un strict respect des règles à l’avenir ; toute récidive pourra entraîner une sanction plus sévère (blâme, suspension, voire licenciement).",
+    blame: "Nous vous notifions par la présente un <b>blâme</b>, qui sera versé à votre dossier. Toute nouvelle infraction pourra entraîner une sanction plus sévère, pouvant aller jusqu’à la suspension ou au licenciement, conformément à l’article 8 du règlement interne.",
+    suspension: `Nous vous notifions par la présente une <b>suspension</b> de vos fonctions du <b>${esc(long(l.suspendFrom))}</b> au <b>${esc(long(l.suspendTo))}</b>. Vous reprendrez votre poste à l’issue de cette période, sauf avis contraire de la direction.`,
+  }[l.kind] || "";
+  const win = window.open("", "_blank", "width=900,height=1000");
+  if (!win) return;
+  win.document.write(`<html><head><title>${esc(kind)} — ${esc(l.employee)}</title><style>
+    @page { size: A4; margin: 18mm 18mm 14mm; }
+    body { font-family: "Times New Roman", serif; color: #000; font-size: 14px; line-height: 1.55; margin: 0; padding: 14px; }
+    @media print { body { padding: 0; } }
+    .head { display: flex; align-items: center; gap: 14px; border-bottom: 3px double #12114F; padding-bottom: 8px; margin-bottom: 18px; }
+    .head img { width: 90px; } .head .t { font-family: Calibri, Arial, sans-serif; font-size: 12.5px; font-weight: 700; line-height: 1.5; }
+    .head .n { font-size: 20px; font-weight: 700; color: #12114F; font-family: Calibri, Arial, sans-serif; }
+    .right { text-align: right; } h2 { text-align: center; font-size: 16px; margin: 18px 0 14px; text-transform: uppercase; letter-spacing: 1px; }
+    .box { border: 1px solid #000; padding: 8px 12px; margin: 10px 0; background: #f6f6f6; }
+    .sig { display: flex; justify-content: space-between; margin-top: 34px; gap: 30px; } .sig div { width: 48%; }
+    .line { border-bottom: 1px solid #000; height: 28px; }
+    .printed { text-align: right; font-size: 10px; color: #666; margin-top: 18px; font-family: Arial, sans-serif; }
+  </style></head><body>
+    <div class="head"><img src="${LOGO_DATA_URI}" /><div class="t"><div class="n">Élégance Dry Cleaning</div>113 bis, Rue Clerveaux, Gonaïves, Haïti<br/>Tél : (509) 4859-2525 / 4789-3303 / 3808-5014</div></div>
+    <p class="right">Gonaïves, le ${esc(long(l.date))}<br/><small>Réf. : ${esc(String(l.id).toUpperCase())}</small></p>
+    <p><b>À l’attention de :</b> ${esc(l.employee)}, employé(e) d’Élégance Dry Cleaning</p>
+    <h2>${esc(kind)} disciplinaire</h2>
+    <p><b>Objet :</b> ${esc(kind)} — manquement au règlement interne</p>
+    <p>Madame, Monsieur,</p>
+    <p>Il a été constaté, en date du <b>${esc(long(l.factsDate))}</b>, les faits suivants :</p>
+    <div class="box">${esc(l.facts).replace(/\n/g, "<br/>")}</div>
+    <p>Ces faits ne sont pas conformes à l’article <b>${esc(l.article)}</b> du règlement interne d’Élégance Dry Cleaning, dont vous avez pris connaissance.</p>
+    <p>${sanction}</p>
+    <p>Conformément à l’article 8 du règlement interne, vous avez le droit d’être entendu(e) : vous pouvez présenter vos observations à la direction.</p>
+    <p>Veuillez agréer, Madame, Monsieur, nos salutations distinguées.</p>
+    <div class="sig">
+      <div><b>La Direction</b><br/>Élégance Dry Cleaning<div class="line"></div>Signature</div>
+      <div><b>Reçu par l’employé(e)</b><br/>${esc(l.employee)}<div class="line"></div>Signature et date<br/><small>Cette signature atteste la réception de la lettre, non l’acceptation de son contenu.</small></div>
+    </div>
+    <p class="printed">Imprimé le ${esc(printDate)}</p>
+  </body></html>`);
+  win.document.close();
+  win.focus();
+  setTimeout(() => win.print(), 300);
+}
+
+function HrLettersPanel({ employees, entries, addEntry }) {
+  const activeEmployees = employees.filter((e) => e.active !== false);
+  const [employee, setEmployee] = useState("");
+  const [kind, setKind] = useState("avertissement");
+  const [factsDate, setFactsDate] = useState(todayStr());
+  const [article, setArticle] = useState(HR_ARTICLES[0]);
+  const [facts, setFacts] = useState("");
+  const [suspendFrom, setSuspendFrom] = useState(todayStr());
+  const [suspendTo, setSuspendTo] = useState(todayStr());
+  const [msg, setMsg] = useState("");
+
+  const reversedIds = new Set(entries.filter((x) => x.reverses).map((x) => x.reverses));
+  const valid = entries.filter((x) => !x.reverses && !reversedIds.has(x.id));
+  const sorted = [...entries].filter((x) => !x.reverses).sort((a, b) => b.timestamp - a.timestamp);
+  const counts = {};
+  valid.forEach((x) => {
+    counts[x.employee] = counts[x.employee] || { avertissement: 0, blame: 0, suspension: 0 };
+    counts[x.employee][x.kind] += 1;
+  });
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!employee) { setMsg("Choisissez l'employé."); return; }
+    if (!facts.trim()) { setMsg("Décrivez les faits de façon précise."); return; }
+    if (kind === "suspension" && suspendTo < suspendFrom) { setMsg("La date de fin précède la date de début."); return; }
+    const letter = {
+      id: uid(), employee, kind, factsDate, article, facts: facts.trim(),
+      suspendFrom: kind === "suspension" ? suspendFrom : "", suspendTo: kind === "suspension" ? suspendTo : "",
+      date: todayStr(), by: "Gérant", timestamp: Date.now(),
+    };
+    await addEntry(letter);
+    setFacts(""); setMsg("");
+    openHrLetterPrint(letter);
+  };
+
+  const cancel = (x) => addEntry({ id: uid(), reverses: x.id, employee: x.employee, kind: x.kind, date: todayStr(), by: "Gérant", timestamp: Date.now() });
+  const inp = "rounded-lg px-3 py-2 text-sm outline-none border bg-white";
+
+  return (
+    <div className="bg-white rounded-2xl p-5" style={{ boxShadow: "0 1px 2px rgba(18,17,79,0.05)" }}>
+      <div className="flex items-center gap-2 mb-1">
+        <FileText size={16} style={{ color: ORANGE_DEEP }} />
+        <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Lettres disciplinaires</p>
+      </div>
+      <p className="text-xs mb-4" style={{ color: INK_SOFT }}>
+        Le règlement prévoit des sanctions progressives (avertissement, blâme, suspension, licenciement) et le droit de l'employé d'être entendu. Relisez toujours la lettre avant de la remettre.
+      </p>
+
+      <form onSubmit={submit} className="space-y-3">
+        <div className="grid sm:grid-cols-3 gap-2">
+          <select value={employee} onChange={(e) => setEmployee(e.target.value)} className={inp} style={{ borderColor: "#E4E2EE" }}>
+            <option value="">Employé…</option>
+            {activeEmployees.map((e) => <option key={e.id} value={e.name}>{e.name}</option>)}
+          </select>
+          <select value={kind} onChange={(e) => setKind(e.target.value)} className={inp} style={{ borderColor: "#E4E2EE" }}>
+            {Object.entries(HR_KINDS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+          </select>
+          <input type="date" value={factsDate} onChange={(e) => setFactsDate(e.target.value)} title="Date des faits" className={inp} style={{ borderColor: "#E4E2EE" }} />
+        </div>
+        <select value={article} onChange={(e) => setArticle(e.target.value)} className={`${inp} w-full`} style={{ borderColor: "#E4E2EE" }}>
+          {HR_ARTICLES.map((a) => <option key={a} value={a}>Article {a}</option>)}
+        </select>
+        {kind === "suspension" && (
+          <div className="grid grid-cols-2 gap-2">
+            <label className="text-xs" style={{ color: INK_SOFT }}>Du<input type="date" value={suspendFrom} onChange={(e) => setSuspendFrom(e.target.value)} className={`${inp} w-full mt-1`} style={{ borderColor: "#E4E2EE" }} /></label>
+            <label className="text-xs" style={{ color: INK_SOFT }}>Au<input type="date" value={suspendTo} onChange={(e) => setSuspendTo(e.target.value)} className={`${inp} w-full mt-1`} style={{ borderColor: "#E4E2EE" }} /></label>
+          </div>
+        )}
+        <textarea value={facts} onChange={(e) => setFacts(e.target.value)} rows={3} placeholder="Faits constatés (précis, datés, sans jugement)" className={`${inp} w-full`} style={{ borderColor: "#E4E2EE" }} />
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <p className="text-xs" style={{ color: "#D64545" }}>{msg}</p>
+          <button type="submit" className="px-4 py-2 rounded-lg text-sm font-semibold text-white" style={{ background: NAVY }}>Enregistrer et imprimer la lettre</button>
+        </div>
+      </form>
+
+      {Object.keys(counts).length > 0 && (
+        <div className="mt-5">
+          <p className="text-xs font-semibold uppercase tracking-wide mb-1.5" style={{ color: INK_SOFT }}>Par employé</p>
+          <ul className="space-y-0.5">
+            {Object.entries(counts).map(([n, c]) => (
+              <li key={n} className="text-xs" style={{ color: INK }}><b>{n}</b> : {c.avertissement} avertissement(s) · {c.blame} blâme(s) · {c.suspension} suspension(s)</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {sorted.length > 0 && (
+        <div className="mt-5">
+          <p className="text-xs font-semibold uppercase tracking-wide mb-1.5" style={{ color: INK_SOFT }}>Historique</p>
+          <ul className="space-y-1">
+            {sorted.map((x) => (
+              <li key={x.id} className="flex items-center justify-between gap-2 text-xs" style={{ color: INK, opacity: reversedIds.has(x.id) ? 0.5 : 1 }}>
+                <span>{x.date} · <b>{x.employee}</b> · {HR_KINDS[x.kind]} · art. {x.article}{reversedIds.has(x.id) ? " (annulée)" : ""}</span>
+                <span className="flex items-center gap-3 whitespace-nowrap">
+                  <button onClick={() => openHrLetterPrint(x)} className="text-[11px] font-semibold" style={{ color: NAVY }}>Réimprimer</button>
+                  {!reversedIds.has(x.id) && <button onClick={() => cancel(x)} className="text-[11px] font-semibold" style={{ color: ORANGE_DEEP }}>Annuler</button>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TopNav({ view, setView }) {
   const tabs = [
     { id: "accueil", label: "Accueil", icon: Building2 },
@@ -2197,7 +2368,7 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
 }
 
 /* ============================ TABLEAU DE BORD (Admin) ============================ */
-function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings, stockProducts, setStockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, setPettyConfig, payroll, addPayroll, payrollConfig, setPayrollConfig }) {
+function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings, stockProducts, setStockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, setPettyConfig, payroll, addPayroll, payrollConfig, setPayrollConfig, hrLetters, addHrLetter }) {
   const [unlocked, setUnlocked] = useState(false);
   const [pin, setPin] = useState("");
   const [showPin, setShowPin] = useState(false);
@@ -2286,6 +2457,10 @@ function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setP
 
       <div className="mt-8">
         <PayrollPanel employees={employees} entries={payroll} addEntry={addPayroll} cfg={payrollConfig} setCfg={setPayrollConfig} />
+      </div>
+
+      <div className="mt-8">
+        <HrLettersPanel employees={employees} entries={hrLetters} addEntry={addHrLetter} />
       </div>
 
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6 mt-8">
