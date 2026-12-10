@@ -414,6 +414,8 @@ export default function EleganceSystem() {
   const [stockMovements, addStockMovement] = useAppendLog("edc:stock-movements");
   const [pettyCash, addPettyCash] = useAppendLog("edc:petty-cash");
   const [pettyConfig, setPettyConfig] = useSharedList("edc:petty-cash-config", PETTY_CASH_DEFAULTS);
+  const [payroll, addPayroll] = useAppendLog("edc:payroll");
+  const [payrollConfig, setPayrollConfig] = useSharedList("edc:payroll-config", PAYROLL_DEFAULTS);
 
   return (
     <div className="min-h-screen w-full" style={{ background: LINEN, color: INK, fontFamily: "'Inter', sans-serif" }}>
@@ -462,6 +464,10 @@ export default function EleganceSystem() {
           addPettyCash={addPettyCash}
           pettyConfig={pettyConfig}
           setPettyConfig={setPettyConfig}
+          payroll={payroll}
+          addPayroll={addPayroll}
+          payrollConfig={payrollConfig}
+          setPayrollConfig={setPayrollConfig}
         />
       )}
       <Footer />
@@ -1206,6 +1212,192 @@ function PettyCashPanel({ entries, addEntry, cfg, setCfg }) {
               {showAll ? "Voir moins" : `Voir tout (${sorted.length})`}
             </button>
           )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ============================ PAIE DU PRESSEUR =============================
+   Réservé au gérant. Calcul PAR PIÈCE : le gérant règle le tarif de chaque type
+   de vêtement, saisit chaque jour les pièces repassées par employé, et le
+   système calcule la rémunération. Le montant est figé au moment de la saisie
+   (un changement de tarif ne modifie jamais le passé). Une annulation ajoute
+   une ligne négative, rien n'est supprimé. Bilan mensuel imprimable.
+--------------------------------------------------------------------------- */
+const PAYROLL_DEFAULTS = { rates: {} }; // tarif en HTG par pièce, par type de vêtement
+
+function PayrollPanel({ employees, entries, addEntry, cfg, setCfg }) {
+  const rates = cfg.rates || {};
+  const activeEmployees = employees.filter((e) => e.active !== false);
+  const [rateEdit, setRateEdit] = useState({});
+  const [employee, setEmployee] = useState("");
+  const [date, setDate] = useState(todayStr());
+  const [qty, setQty] = useState({});
+  const [note, setNote] = useState("");
+  const [month, setMonth] = useState(todayStr().slice(0, 7));
+  const [msg, setMsg] = useState({ type: "", text: "" });
+  const flash = (type, text) => { setMsg({ type, text }); setTimeout(() => setMsg({ type: "", text: "" }), 4000); };
+
+  const rate = (t) => Number(rates[t]) || 0;
+  const draftPieces = GARMENT_TYPES.reduce((s, t) => s + (parseInt(qty[t], 10) || 0), 0);
+  const draftAmount = GARMENT_TYPES.reduce((s, t) => s + (parseInt(qty[t], 10) || 0) * rate(t), 0);
+
+  const saveRates = async () => {
+    const next = { ...rates };
+    GARMENT_TYPES.forEach((t) => {
+      if (rateEdit[t] !== undefined && rateEdit[t] !== "") {
+        const v = parseFloat(rateEdit[t]);
+        if (!isNaN(v) && v >= 0) next[t] = v;
+      }
+    });
+    await setCfg({ ...cfg, rates: next });
+    setRateEdit({});
+    flash("ok", "Tarifs enregistrés ✓ (ils s'appliquent aux nouvelles saisies)");
+  };
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!employee) { flash("err", "Choisissez l'employé."); return; }
+    const items = {};
+    let pieces = 0, amount = 0;
+    for (const t of GARMENT_TYPES) {
+      const q = parseInt(qty[t], 10) || 0;
+      if (q < 0) { flash("err", "Quantité invalide."); return; }
+      if (q > 0) {
+        if (rate(t) <= 0) { flash("err", `Définissez d'abord le tarif de « ${t} ».`); return; }
+        items[t] = q; pieces += q; amount += q * rate(t);
+      }
+    }
+    if (pieces === 0) { flash("err", "Entrez au moins une pièce."); return; }
+    await addEntry({ id: uid(), employee, date, items, pieces, amount, ratesUsed: { ...rates }, note: note.trim(), by: "Gérant", timestamp: Date.now() });
+    setQty({}); setNote("");
+    flash("ok", `Journée enregistrée : ${pieces} pièce(s), ${fmtMoney(amount)} ✓`);
+  };
+
+  const reversedIds = new Set(entries.filter((x) => x.reverses).map((x) => x.reverses));
+  const reverse = async (en) => {
+    const neg = {};
+    Object.entries(en.items || {}).forEach(([t, q]) => { neg[t] = -q; });
+    await addEntry({ id: uid(), employee: en.employee, date: en.date, items: neg, pieces: -en.pieces, amount: -en.amount, reverses: en.id, note: "Annulation", by: "Gérant", timestamp: Date.now() });
+  };
+
+  const monthEntries = entries.filter((x) => (x.date || "").startsWith(month));
+  const summary = useMemo(() => {
+    const acc = {};
+    entries.filter((x) => (x.date || "").startsWith(month)).forEach((x) => {
+      const r = acc[x.employee] || (acc[x.employee] = { pieces: 0, amount: 0, days: new Set(), types: {} });
+      r.pieces += x.pieces; r.amount += x.amount;
+      if (!x.reverses && !reversedIds.has(x.id)) r.days.add(x.date);
+      Object.entries(x.items || {}).forEach(([t, q]) => { r.types[t] = (r.types[t] || 0) + q; });
+    });
+    return Object.entries(acc).sort((a, b) => b[1].amount - a[1].amount);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entries, month]);
+  const monthTotal = summary.reduce((s, [, r]) => s + r.amount, 0);
+  const monthPieces = summary.reduce((s, [, r]) => s + r.pieces, 0);
+
+  const sorted = [...monthEntries].sort((a, b) => (b.date + b.timestamp > a.date + a.timestamp ? 1 : -1));
+  const typesLine = (items) => Object.entries(items || {}).map(([t, q]) => `${t} ${q}`).join(" · ");
+
+  const exportCsv = () => downloadCSV(`paie_presseur_${month}.csv`, sorted.map((x) => ({
+    Date: x.date, Employé: x.employee, Pièces: x.pieces, "Montant (HTG)": x.amount, Détail: typesLine(x.items), Remarque: x.note || "",
+  })));
+  const printAction = () => printReport(`Paie du presseur — ${month}`, [
+    { heading: "Bilan mensuel par employé", columns: ["Employé", "Jours travaillés", "Pièces", "Rémunération"], rows: [...summary.map(([n, r]) => [n, r.days.size, r.pieces, fmtMoney(r.amount)]), ["Total", "", monthPieces, fmtMoney(monthTotal)]] },
+    { heading: "Détail des journées", columns: ["Date", "Employé", "Pièces", "Montant", "Détail"], rows: sorted.map((x) => [x.date, x.employee, x.pieces, fmtMoney(x.amount), typesLine(x.items)]) },
+  ]);
+
+  return (
+    <div className="bg-white rounded-2xl p-5" style={{ boxShadow: "0 1px 2px rgba(18,17,79,0.05)" }}>
+      <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
+        <div className="flex items-center gap-2">
+          <Users size={16} style={{ color: ORANGE_DEEP }} />
+          <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Paie du presseur (à la pièce)</p>
+        </div>
+        <div className="flex items-center gap-3">
+          <button onClick={printAction} className="text-xs font-semibold" style={{ color: ORANGE_DEEP }}>Imprimer</button>
+          <button onClick={exportCsv} className="text-xs font-semibold" style={{ color: NAVY }}>Exporter CSV</button>
+        </div>
+      </div>
+
+      {/* Tarifs */}
+      <p className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: INK_SOFT }}>Tarif par pièce (HTG)</p>
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mb-2">
+        {GARMENT_TYPES.map((t) => (
+          <div key={t}>
+            <label className="text-[11px]" style={{ color: INK_SOFT }}>{t}{rate(t) > 0 ? ` (actuel ${rate(t)})` : " (non défini)"}</label>
+            <input type="number" min="0" step="any" value={rateEdit[t] ?? ""} onChange={(e) => setRateEdit({ ...rateEdit, [t]: e.target.value })} placeholder={rate(t) > 0 ? String(rate(t)) : "0"} className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none border" style={{ borderColor: "#E4E2EE" }} />
+          </div>
+        ))}
+      </div>
+      <button onClick={saveRates} className="text-xs font-semibold px-3 py-2 rounded-lg text-white mb-5" style={{ background: NAVY }}>Enregistrer les tarifs</button>
+
+      {/* Saisie du jour */}
+      <form onSubmit={submit} className="rounded-xl border p-3 mb-2" style={{ borderColor: "#E4E2EE" }}>
+        <p className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: INK_SOFT }}>Saisie de la journée</p>
+        <div className="grid sm:grid-cols-[1fr_1fr_2fr] gap-2 mb-3">
+          <select value={employee} onChange={(e) => setEmployee(e.target.value)} className="rounded-lg px-3 py-2 text-sm outline-none border bg-white" style={{ borderColor: "#E4E2EE" }}>
+            <option value="">Employé…</option>
+            {activeEmployees.map((e) => <option key={e.id} value={e.name}>{e.name}</option>)}
+          </select>
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Remarque (facultatif)" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          {GARMENT_TYPES.map((t) => (
+            <div key={t}>
+              <label className="text-[11px]" style={{ color: INK_SOFT }}>{t}{rate(t) > 0 ? ` · ${rate(t)}/pce` : ""}</label>
+              <input type="number" min="0" value={qty[t] ?? ""} onChange={(e) => setQty({ ...qty, [t]: e.target.value })} placeholder="0" className="w-full rounded-lg px-2.5 py-1.5 text-xs text-center outline-none border" style={{ borderColor: "#E4E2EE" }} />
+            </div>
+          ))}
+        </div>
+        <div className="flex items-center justify-between mt-3 flex-wrap gap-2">
+          <p className="text-sm" style={{ color: INK }}>{draftPieces} pièce(s) → <span className="font-extrabold" style={{ color: NAVY_DEEP }}>{fmtMoney(draftAmount)}</span></p>
+          <button type="submit" className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold text-white" style={{ background: "#1F7A45" }}><Plus size={14} /> Enregistrer la journée</button>
+        </div>
+      </form>
+      {msg.text && <p className="text-xs mb-3" style={{ color: msg.type === "ok" ? "#1F7A45" : "#D64545" }}>{msg.text}</p>}
+
+      {/* Bilan mensuel */}
+      <div className="mt-5 flex items-center justify-between flex-wrap gap-2 mb-2">
+        <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: INK_SOFT }}>Bilan mensuel</p>
+        <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} className="rounded-lg px-3 py-1.5 text-xs outline-none border" style={{ borderColor: "#E4E2EE" }} />
+      </div>
+      {summary.length === 0 ? (
+        <p className="text-sm" style={{ color: INK_SOFT }}>Aucune journée enregistrée pour ce mois.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead><tr style={{ color: INK_SOFT }} className="text-left"><th className="py-1.5 pr-3 font-semibold">Employé</th><th className="py-1.5 pr-3 font-semibold">Jours</th><th className="py-1.5 pr-3 font-semibold">Pièces</th><th className="py-1.5 font-semibold text-right">Rémunération</th></tr></thead>
+            <tbody>
+              {summary.map(([n, r]) => (
+                <tr key={n} className="border-t" style={{ borderColor: "#EFEDF6", color: INK }}>
+                  <td className="py-1.5 pr-3 font-semibold">{n}</td><td className="py-1.5 pr-3">{r.days.size}</td><td className="py-1.5 pr-3">{r.pieces}</td><td className="py-1.5 text-right font-semibold">{fmtMoney(r.amount)}</td>
+                </tr>
+              ))}
+              <tr className="border-t-2" style={{ borderColor: NAVY, color: NAVY_DEEP }}>
+                <td className="py-2 font-bold" colSpan={2}>Total du mois</td><td className="py-2 font-bold">{monthPieces}</td><td className="py-2 text-right font-extrabold">{fmtMoney(monthTotal)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {sorted.length > 0 && (
+        <div className="mt-5">
+          <p className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: INK_SOFT }}>Journées saisies</p>
+          <ul className="space-y-1">
+            {sorted.map((x) => (
+              <li key={x.id} className="flex items-center justify-between gap-2 text-xs" style={{ color: INK, opacity: reversedIds.has(x.id) ? 0.5 : 1 }}>
+                <span>{x.date} · <b>{x.employee}</b> · {typesLine(x.items)}{x.note ? ` — ${x.note}` : ""}{reversedIds.has(x.id) ? " (annulée)" : ""}</span>
+                <span className="flex items-center gap-3 whitespace-nowrap">
+                  <b style={{ color: x.amount < 0 ? "#D64545" : "#1F7A45" }}>{fmtMoney(x.amount)}</b>
+                  {!x.reverses && !reversedIds.has(x.id) && <button onClick={() => reverse(x)} className="text-[11px] font-semibold" style={{ color: ORANGE_DEEP }}>Annuler</button>}
+                </span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </div>
@@ -2005,7 +2197,7 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
 }
 
 /* ============================ TABLEAU DE BORD (Admin) ============================ */
-function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings, stockProducts, setStockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, setPettyConfig }) {
+function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings, stockProducts, setStockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, setPettyConfig, payroll, addPayroll, payrollConfig, setPayrollConfig }) {
   const [unlocked, setUnlocked] = useState(false);
   const [pin, setPin] = useState("");
   const [showPin, setShowPin] = useState(false);
@@ -2090,6 +2282,10 @@ function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setP
 
       <div className="mt-8">
         <PettyCashPanel entries={pettyCash} addEntry={addPettyCash} cfg={pettyConfig} setCfg={setPettyConfig} />
+      </div>
+
+      <div className="mt-8">
+        <PayrollPanel employees={employees} entries={payroll} addEntry={addPayroll} cfg={payrollConfig} setCfg={setPayrollConfig} />
       </div>
 
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6 mt-8">
