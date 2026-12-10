@@ -413,6 +413,7 @@ export default function EleganceSystem() {
   const [stockProducts, setStockProducts] = useSharedList("edc:stock-products", []);
   const [stockMovements, addStockMovement] = useAppendLog("edc:stock-movements");
   const [pettyCash, addPettyCash] = useAppendLog("edc:petty-cash");
+  const [pettyConfig, setPettyConfig] = useSharedList("edc:petty-cash-config", PETTY_CASH_DEFAULTS);
 
   return (
     <div className="min-h-screen w-full" style={{ background: LINEN, color: INK, fontFamily: "'Inter', sans-serif" }}>
@@ -436,6 +437,9 @@ export default function EleganceSystem() {
           stockProducts={stockProducts}
           stockMovements={stockMovements}
           addStockMovement={addStockMovement}
+          pettyCash={pettyCash}
+          addPettyCash={addPettyCash}
+          pettyConfig={pettyConfig}
         />
       )}
       {view === "gerant" && (
@@ -456,6 +460,8 @@ export default function EleganceSystem() {
           addStockMovement={addStockMovement}
           pettyCash={pettyCash}
           addPettyCash={addPettyCash}
+          pettyConfig={pettyConfig}
+          setPettyConfig={setPettyConfig}
         />
       )}
       <Footer />
@@ -920,60 +926,161 @@ function StockPanel({ products, setProducts, movements, addMovement }) {
 }
 
 /* ============================== PETITE CAISSE ==============================
-   Réservée au gérant (Tableau de bord). Le solde est TOUJOURS calculé à partir
-   de l'historique : entrées (alimentation de la caisse) moins sorties
-   (dépenses). Une annulation ne supprime rien : elle ajoute une ligne inverse.
-   Pour changer le plafond ou le seuil d'alerte, modifiez les 2 lignes ci-dessous.
+   - Les EMPLOYÉS enregistrent les dépenses (motif obligatoire) et voient le
+     solde et les alertes.
+   - Le GÉRANT suit les dépenses de chaque employé, alimente la caisse
+     (seul à pouvoir augmenter le solde), règle le plafond et le seuil d'alerte,
+     et peut annuler une ligne (ajout d'une ligne inverse, rien n'est supprimé).
+   Le solde est TOUJOURS calculé à partir de l'historique.
 --------------------------------------------------------------------------- */
-const PETTY_CASH_CEILING = 20000; // plafond maximum de la caisse (HTG)
-const PETTY_CASH_ALERT = 5000;    // alerte quand le solde est à ce montant ou en dessous (HTG)
+const PETTY_CASH_DEFAULTS = { ceiling: 20000, alert: 5000 }; // HTG, modifiables par le gérant
 const PETTY_CASH_CATEGORIES = ["Transport", "Produits d'entretien", "Réparation", "Repas", "Fournitures", "Autre"];
 
 function pettyBalance(entries) {
   return entries.reduce((s, e) => s + (e.type === "in" ? 1 : -1) * (Number(e.amount) || 0), 0);
 }
 
-function PettyCashPanel({ entries, addEntry }) {
+function pettyLevel(balance, cfg) {
+  return balance <= 0 ? "empty" : balance <= (Number(cfg.alert) || 0) ? "low" : "ok";
+}
+
+function PettyCashAlert({ balance, cfg, forEmployee }) {
+  const level = pettyLevel(balance, cfg);
+  if (level === "ok") return null;
+  const tone = level === "empty" ? "#B93232" : ORANGE_DEEP;
+  return (
+    <div className="rounded-2xl p-3 mb-4 text-sm font-semibold flex items-center gap-2" style={{ background: level === "empty" ? "#FBE4E4" : "#FDF3E4", borderLeft: `4px solid ${tone}`, color: tone }}>
+      <AlertTriangle size={15} />
+      {level === "empty"
+        ? (forEmployee ? "Petite caisse vide : prévenez le gérant." : "Petite caisse vide : alimentez-la.")
+        : `Petite caisse : solde bas, il reste ${fmtMoney(balance)} (alerte à ${fmtMoney(cfg.alert)}).${forEmployee ? " Prévenez le gérant." : ""}`}
+    </div>
+  );
+}
+
+function PettyCashAlertBanner({ entries, cfg }) {
   const balance = useMemo(() => pettyBalance(entries), [entries]);
-  const [mode, setMode] = useState("out"); // out = dépense, in = alimenter la caisse
+  return <PettyCashAlert balance={balance} cfg={cfg} />;
+}
+
+/* ----- Côté employé : voir le solde et enregistrer une dépense ----- */
+function PettyCashEmployeePanel({ entries, addEntry, cfg, employeeName }) {
+  const balance = useMemo(() => pettyBalance(entries), [entries]);
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState(PETTY_CASH_CATEGORIES[0]);
   const [note, setNote] = useState("");
+  const [msg, setMsg] = useState({ type: "", text: "" });
+  const flash = (type, text) => { setMsg({ type, text }); setTimeout(() => setMsg({ type: "", text: "" }), 4000); };
+
+  const mine = entries
+    .filter((e) => e.type === "out" && e.by === employeeName && e.date === todayStr() && !e.reverses)
+    .sort((a, b) => b.timestamp - a.timestamp);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    const a = parseFloat(amount);
+    if (!a || a <= 0) { flash("err", "Entrez un montant supérieur à 0."); return; }
+    if (!note.trim()) { flash("err", "Indiquez le motif de la dépense."); return; }
+    if (a > balance) { flash("err", `Solde insuffisant : il reste ${fmtMoney(balance)} en caisse. Prévenez le gérant.`); return; }
+    await addEntry({ id: uid(), type: "out", amount: a, category, note: note.trim(), by: employeeName, date: todayStr(), timestamp: Date.now() });
+    setAmount(""); setNote("");
+    flash("ok", "Dépense enregistrée ✓");
+  };
+
+  return (
+    <TicketCard accent={ORANGE}>
+      <div className="flex items-center gap-2 mb-1">
+        <Wallet size={16} style={{ color: ORANGE_DEEP }} />
+        <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Petite caisse</p>
+      </div>
+      <p className="text-xs mb-3" style={{ color: INK_SOFT }}>Notez chaque dépense faite avec la petite caisse. Seul le gérant peut alimenter la caisse.</p>
+      <PettyCashAlert balance={balance} cfg={cfg} forEmployee />
+      <div className="rounded-xl p-3 mb-3 flex items-center justify-between" style={{ background: NAVY_TINT }}>
+        <span className="text-xs" style={{ color: INK_SOFT }}>Solde disponible</span>
+        <span className="text-lg font-extrabold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>{fmtMoney(balance)}</span>
+      </div>
+      <form onSubmit={submit} className="space-y-3">
+        <div className="grid grid-cols-[1fr_1fr] gap-2">
+          <input type="number" min="0" step="any" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Montant (HTG)" className="rounded-lg px-3 py-2.5 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+          <select value={category} onChange={(e) => setCategory(e.target.value)} className="rounded-lg px-3 py-2.5 text-sm outline-none border bg-white" style={{ borderColor: "#E4E2EE" }}>
+            {PETTY_CASH_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </div>
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Motif de la dépense (obligatoire)" className="w-full rounded-lg px-3 py-2.5 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <button type="submit" className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl font-semibold text-white text-sm" style={{ background: NAVY }}>
+          <Plus size={15} /> Enregistrer la dépense
+        </button>
+        {msg.text && <p className="text-xs text-center" style={{ color: msg.type === "ok" ? "#1F7A45" : "#D64545" }}>{msg.text}</p>}
+      </form>
+      {mine.length > 0 && (
+        <div className="mt-4 pt-3 border-t border-dashed" style={{ borderColor: "#E4E2EE" }}>
+          <p className="text-xs font-semibold uppercase tracking-wide mb-1.5" style={{ color: INK_SOFT }}>Mes dépenses aujourd'hui</p>
+          <ul className="space-y-1">
+            {mine.map((en) => (
+              <li key={en.id} className="flex items-center justify-between text-xs" style={{ color: INK }}>
+                <span>{en.category} — {en.note}</span>
+                <span className="font-semibold" style={{ color: "#D64545" }}>-{fmtMoney(en.amount)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </TicketCard>
+  );
+}
+
+/* ----- Côté gérant : suivi, alimentation, plafond et seuil ----- */
+function PettyCashPanel({ entries, addEntry, cfg, setCfg }) {
+  const balance = useMemo(() => pettyBalance(entries), [entries]);
+  const [amount, setAmount] = useState("");
+  const [note, setNote] = useState("");
+  const [ceilingEdit, setCeilingEdit] = useState("");
+  const [alertEdit, setAlertEdit] = useState("");
   const [msg, setMsg] = useState({ type: "", text: "" });
   const [showAll, setShowAll] = useState(false);
 
   const sorted = [...entries].sort((a, b) => b.timestamp - a.timestamp);
   const reversedIds = new Set(entries.filter((e) => e.reverses).map((e) => e.reverses));
   const shown = showAll ? sorted : sorted.slice(0, 15);
-
-  const level = balance <= 0 ? "empty" : balance <= PETTY_CASH_ALERT ? "low" : "ok";
-  const room = Math.max(0, PETTY_CASH_CEILING - balance);
-
+  const level = pettyLevel(balance, cfg);
+  const room = Math.max(0, (Number(cfg.ceiling) || 0) - balance);
+  const tone = level === "ok" ? "#1F7A45" : level === "low" ? ORANGE_DEEP : "#B93232";
   const flash = (type, text) => { setMsg({ type, text }); setTimeout(() => setMsg({ type: "", text: "" }), 4000); };
 
-  const submit = async (e) => {
+  const byEmployee = useMemo(() => {
+    const since = Date.now() - 30 * 24 * 3600 * 1000;
+    const acc = {};
+    entries.filter((e) => e.type === "out" && !e.reverses && !reversedIds.has(e.id) && e.timestamp >= since).forEach((e) => {
+      acc[e.by] = (acc[e.by] || 0) + (Number(e.amount) || 0);
+    });
+    return Object.entries(acc).sort((a, b) => b[1] - a[1]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entries]);
+
+  const topUp = async (e) => {
     e.preventDefault();
     const a = parseFloat(amount);
     if (!a || a <= 0) { flash("err", "Entrez un montant supérieur à 0."); return; }
-    if (mode === "in") {
-      if (a > room) { flash("err", `Plafond dépassé : on peut ajouter au maximum ${fmtMoney(room)}.`); return; }
-    } else {
-      if (a > balance) { flash("err", `Solde insuffisant : il reste ${fmtMoney(balance)} en caisse.`); return; }
-      if (!note.trim()) { flash("err", "Indiquez le motif de la dépense."); return; }
-    }
-    await addEntry({
-      id: uid(), type: mode, amount: a,
-      category: mode === "out" ? category : "Alimentation",
-      note: note.trim(), by: "Gérant", date: todayStr(), timestamp: Date.now(),
-    });
+    if (a > room) { flash("err", `Plafond dépassé : on peut ajouter au maximum ${fmtMoney(room)}.`); return; }
+    await addEntry({ id: uid(), type: "in", amount: a, category: "Alimentation", note: note.trim(), by: "Gérant", date: todayStr(), timestamp: Date.now() });
     setAmount(""); setNote("");
-    flash("ok", mode === "in" ? "Caisse alimentée ✓" : "Dépense enregistrée ✓");
+    flash("ok", "Caisse alimentée ✓");
+  };
+
+  const saveConfig = async () => {
+    const c = ceilingEdit === "" ? Number(cfg.ceiling) : parseFloat(ceilingEdit);
+    const a = alertEdit === "" ? Number(cfg.alert) : parseFloat(alertEdit);
+    if (isNaN(c) || isNaN(a) || c <= 0 || a < 0) { flash("err", "Valeurs invalides."); return; }
+    if (a >= c) { flash("err", "Le seuil d'alerte doit être inférieur au plafond."); return; }
+    await setCfg({ ceiling: c, alert: a });
+    setCeilingEdit(""); setAlertEdit("");
+    flash("ok", "Plafond et seuil enregistrés ✓");
   };
 
   const reverse = async (en) => {
     const a = Number(en.amount) || 0;
     const opposite = en.type === "in" ? "out" : "in";
-    if (opposite === "in" && balance + a > PETTY_CASH_CEILING) { flash("err", "Annulation impossible : le plafond de la caisse serait dépassé."); return; }
+    if (opposite === "in" && balance + a > Number(cfg.ceiling)) { flash("err", "Annulation impossible : le plafond de la caisse serait dépassé."); return; }
     if (opposite === "out" && balance - a < 0) { flash("err", "Annulation impossible : le solde deviendrait négatif."); return; }
     await addEntry({
       id: uid(), type: opposite, amount: a, category: "Annulation",
@@ -984,23 +1091,14 @@ function PettyCashPanel({ entries, addEntry }) {
 
   const exportCsv = () => downloadCSV(`petite_caisse_${todayStr()}.csv`, sorted.map((en) => ({
     Date: en.date, Heure: fmtTime(en.timestamp), Type: en.type === "in" ? "Entrée" : "Sortie",
-    "Montant (HTG)": en.type === "in" ? en.amount : -en.amount, Catégorie: en.category, Remarque: en.note || "",
+    "Montant (HTG)": en.type === "in" ? en.amount : -en.amount, Catégorie: en.category, Par: en.by || "", Remarque: en.note || "",
   })));
 
   const printAction = () => printReport("Petite caisse", [
-    {
-      heading: "Situation de la caisse",
-      columns: ["Solde actuel", "Plafond", "Seuil d'alerte"],
-      rows: [[fmtMoney(balance), fmtMoney(PETTY_CASH_CEILING), fmtMoney(PETTY_CASH_ALERT)]],
-    },
-    {
-      heading: "Derniers mouvements",
-      columns: ["Date", "Type", "Montant", "Catégorie", "Remarque"],
-      rows: sorted.slice(0, 40).map((en) => [en.date, en.type === "in" ? "Entrée" : "Sortie", fmtMoney(en.amount), en.category, en.note || ""]),
-    },
+    { heading: "Situation de la caisse", columns: ["Solde actuel", "Plafond", "Seuil d'alerte"], rows: [[fmtMoney(balance), fmtMoney(cfg.ceiling), fmtMoney(cfg.alert)]] },
+    ...(byEmployee.length ? [{ heading: "Dépenses par employé (30 jours)", columns: ["Employé", "Total dépensé"], rows: byEmployee.map(([n, v]) => [n, fmtMoney(v)]) }] : []),
+    { heading: "Derniers mouvements", columns: ["Date", "Type", "Montant", "Catégorie", "Par", "Remarque"], rows: sorted.slice(0, 40).map((en) => [en.date, en.type === "in" ? "Entrée" : "Sortie", fmtMoney(en.amount), en.category, en.by || "", en.note || ""]) },
   ]);
-
-  const tone = level === "ok" ? "#1F7A45" : level === "low" ? ORANGE_DEEP : "#B93232";
 
   return (
     <div className="bg-white rounded-2xl p-5" style={{ boxShadow: "0 1px 2px rgba(18,17,79,0.05)" }}>
@@ -1015,50 +1113,53 @@ function PettyCashPanel({ entries, addEntry }) {
         </div>
       </div>
 
-      {level !== "ok" && (
-        <div className="rounded-2xl p-3 mb-4 text-sm font-semibold flex items-center gap-2" style={{ background: level === "empty" ? "#FBE4E4" : "#FDF3E4", borderLeft: `4px solid ${tone}`, color: tone }}>
-          <AlertTriangle size={15} />
-          {level === "empty" ? "Caisse vide : alimentez la petite caisse." : `Solde bas : il reste ${fmtMoney(balance)} (alerte à ${fmtMoney(PETTY_CASH_ALERT)}).`}
-        </div>
-      )}
+      <PettyCashAlert balance={balance} cfg={cfg} />
 
-      <div className="grid sm:grid-cols-3 gap-3 mb-5">
+      <div className="grid sm:grid-cols-3 gap-3 mb-4">
         <div className="rounded-xl p-3" style={{ background: NAVY_TINT }}>
           <p className="text-xs" style={{ color: INK_SOFT }}>Solde actuel</p>
           <p className="text-2xl font-extrabold" style={{ fontFamily: "'Poppins', sans-serif", color: tone }}>{fmtMoney(balance)}</p>
         </div>
         <div className="rounded-xl p-3" style={{ background: NAVY_TINT }}>
           <p className="text-xs" style={{ color: INK_SOFT }}>Plafond</p>
-          <p className="text-lg font-bold" style={{ color: NAVY_DEEP }}>{fmtMoney(PETTY_CASH_CEILING)}</p>
+          <p className="text-lg font-bold" style={{ color: NAVY_DEEP }}>{fmtMoney(cfg.ceiling)}</p>
           <p className="text-[11px]" style={{ color: INK_SOFT }}>Peut encore recevoir {fmtMoney(room)}</p>
         </div>
         <div className="rounded-xl p-3" style={{ background: NAVY_TINT }}>
           <p className="text-xs" style={{ color: INK_SOFT }}>Seuil d'alerte</p>
-          <p className="text-lg font-bold" style={{ color: NAVY_DEEP }}>{fmtMoney(PETTY_CASH_ALERT)}</p>
+          <p className="text-lg font-bold" style={{ color: NAVY_DEEP }}>{fmtMoney(cfg.alert)}</p>
         </div>
       </div>
 
-      <form onSubmit={submit} className="space-y-3">
-        <div className="flex gap-2">
-          <button type="button" onClick={() => setMode("out")} className="text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: mode === "out" ? ORANGE_DEEP : "#E4E2EE", background: mode === "out" ? "#FCEADB" : "#fff", color: mode === "out" ? ORANGE_DEEP : INK_SOFT }}>Dépense</button>
-          <button type="button" onClick={() => setMode("in")} className="text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: mode === "in" ? "#1F7A45" : "#E4E2EE", background: mode === "in" ? "#E4F5EA" : "#fff", color: mode === "in" ? "#1F7A45" : INK_SOFT }}>Alimenter la caisse</button>
-        </div>
-        <div className="grid sm:grid-cols-[1fr_1fr_2fr_auto] gap-2">
-          <input type="number" min="0" step="any" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Montant (HTG)" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
-          {mode === "out" ? (
-            <select value={category} onChange={(e) => setCategory(e.target.value)} className="rounded-lg px-3 py-2 text-sm outline-none border bg-white" style={{ borderColor: "#E4E2EE" }}>
-              {PETTY_CASH_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
-          ) : (
-            <div className="rounded-lg px-3 py-2 text-sm border" style={{ borderColor: "#E4E2EE", color: INK_SOFT }}>Alimentation</div>
-          )}
-          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder={mode === "out" ? "Motif de la dépense (obligatoire)" : "Remarque (facultatif)"} className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
-          <button type="submit" className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold text-white" style={{ background: mode === "out" ? NAVY : "#1F7A45" }}>
-            <Plus size={14} /> Enregistrer
-          </button>
-        </div>
-        {msg.text && <p className="text-xs" style={{ color: msg.type === "ok" ? "#1F7A45" : "#D64545" }}>{msg.text}</p>}
+      {/* Réglages du gérant */}
+      <div className="grid sm:grid-cols-[1fr_1fr_auto] gap-2 mb-4">
+        <input type="number" min="0" step="any" value={ceilingEdit} onChange={(e) => setCeilingEdit(e.target.value)} placeholder="Nouveau plafond (HTG)" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <input type="number" min="0" step="any" value={alertEdit} onChange={(e) => setAlertEdit(e.target.value)} placeholder="Nouveau seuil d'alerte (HTG)" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <button onClick={saveConfig} className="px-4 py-2 rounded-lg text-sm font-semibold text-white" style={{ background: NAVY }}>Enregistrer les seuils</button>
+      </div>
+
+      {/* Alimenter la caisse (gérant uniquement) */}
+      <form onSubmit={topUp} className="grid sm:grid-cols-[1fr_2fr_auto] gap-2">
+        <input type="number" min="0" step="any" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Montant à ajouter (HTG)" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Remarque (facultatif)" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <button type="submit" className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold text-white" style={{ background: "#1F7A45" }}>
+          <Plus size={14} /> Alimenter la caisse
+        </button>
       </form>
+      {msg.text && <p className="text-xs mt-2" style={{ color: msg.type === "ok" ? "#1F7A45" : "#D64545" }}>{msg.text}</p>}
+
+      {byEmployee.length > 0 && (
+        <div className="mt-6">
+          <p className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: INK_SOFT }}>Dépenses par employé — 30 derniers jours</p>
+          <ul className="space-y-1">
+            {byEmployee.map(([name, total]) => (
+              <li key={name} className="text-xs flex items-center justify-between" style={{ color: INK }}>
+                <span className="font-semibold">{name}</span><span>{fmtMoney(total)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {sorted.length > 0 && (
         <div className="mt-6">
@@ -1068,10 +1169,10 @@ function PettyCashPanel({ entries, addEntry }) {
               <thead>
                 <tr style={{ color: INK_SOFT }} className="text-left">
                   <th className="py-1.5 pr-3 font-semibold">Date</th>
-                  <th className="py-1.5 pr-3 font-semibold">Type</th>
+                  <th className="py-1.5 pr-3 font-semibold">Par</th>
                   <th className="py-1.5 pr-3 font-semibold">Montant</th>
                   <th className="py-1.5 pr-3 font-semibold">Catégorie</th>
-                  <th className="py-1.5 pr-3 font-semibold">Remarque</th>
+                  <th className="py-1.5 pr-3 font-semibold">Motif</th>
                   <th className="py-1.5 font-semibold"></th>
                 </tr>
               </thead>
@@ -1081,13 +1182,11 @@ function PettyCashPanel({ entries, addEntry }) {
                   return (
                     <tr key={en.id} className="border-t" style={{ borderColor: "#EFEDF6", color: INK, opacity: reversedIds.has(en.id) ? 0.5 : 1 }}>
                       <td className="py-1.5 pr-3 whitespace-nowrap">{en.date} {fmtTime(en.timestamp)}</td>
-                      <td className="py-1.5 pr-3">{en.type === "in" ? "Entrée" : "Sortie"}</td>
+                      <td className="py-1.5 pr-3">{en.by || ""}</td>
                       <td className="py-1.5 pr-3 font-semibold" style={{ color: en.type === "in" ? "#1F7A45" : "#D64545" }}>{en.type === "in" ? "+" : "-"}{fmtMoney(en.amount)}</td>
                       <td className="py-1.5 pr-3">{en.category}</td>
                       <td className="py-1.5 pr-3" style={{ color: INK_SOFT }}>{en.note}{reversedIds.has(en.id) ? " (annulée)" : ""}</td>
-                      <td className="py-1.5">
-                        {!done && <button onClick={() => reverse(en)} className="text-[11px] font-semibold" style={{ color: ORANGE_DEEP }}>Annuler</button>}
-                      </td>
+                      <td className="py-1.5">{!done && <button onClick={() => reverse(en)} className="text-[11px] font-semibold" style={{ color: ORANGE_DEEP }}>Annuler</button>}</td>
                     </tr>
                   );
                 })}
@@ -1649,7 +1748,7 @@ function ChangeMyPin({ employee, onChange }) {
   );
 }
 
-function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, employees, setEmployees, stockProducts, stockMovements, addStockMovement }) {
+function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, employees, setEmployees, stockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig }) {
   const [activeName, setActiveName] = useState("");
 
   const myLogsToday = useMemo(() => {
@@ -1760,6 +1859,7 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
       )}
 
       {activeName && <StockAlertBanner products={stockProducts} movements={stockMovements} />}
+      {activeName && <PettyCashAlertBanner entries={pettyCash} cfg={pettyConfig} />}
 
       {!activeName ? null : (
         <div className="grid md:grid-cols-2 gap-6">
@@ -1886,12 +1986,18 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
           />
         </div>
       )}
+
+      {activeName && (
+        <div className="mt-6">
+          <PettyCashEmployeePanel entries={pettyCash} addEntry={addPettyCash} cfg={pettyConfig} employeeName={activeName} />
+        </div>
+      )}
     </div>
   );
 }
 
 /* ============================ TABLEAU DE BORD (Admin) ============================ */
-function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings, stockProducts, setStockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash }) {
+function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings, stockProducts, setStockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, setPettyConfig }) {
   const [unlocked, setUnlocked] = useState(false);
   const [pin, setPin] = useState("");
   const [showPin, setShowPin] = useState(false);
@@ -1953,6 +2059,7 @@ function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setP
 
       <div className="mt-6 empty:hidden">
         <StockAlertBanner products={stockProducts} movements={stockMovements} />
+        <PettyCashAlertBanner entries={pettyCash} cfg={pettyConfig} />
       </div>
 
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6 mt-8">
@@ -1974,7 +2081,7 @@ function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setP
       </div>
 
       <div className="mt-8">
-        <PettyCashPanel entries={pettyCash} addEntry={addPettyCash} />
+        <PettyCashPanel entries={pettyCash} addEntry={addPettyCash} cfg={pettyConfig} setCfg={setPettyConfig} />
       </div>
 
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6 mt-8">
