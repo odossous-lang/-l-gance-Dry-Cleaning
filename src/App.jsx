@@ -416,6 +416,7 @@ export default function EleganceSystem() {
   const [pettyConfig, setPettyConfig] = useSharedList("edc:petty-cash-config", PETTY_CASH_DEFAULTS);
   const [payroll, addPayroll] = useAppendLog("edc:payroll");
   const [hrLetters, addHrLetter] = useAppendLog("edc:hr-letters");
+  const [holidayCfg, setHolidayCfg] = useSharedList("edc:holidays-config", HOLIDAYS_DEFAULTS);
   const [payrollConfig, setPayrollConfig] = useSharedList("edc:payroll-config", PAYROLL_DEFAULTS);
 
   return (
@@ -443,6 +444,7 @@ export default function EleganceSystem() {
           pettyCash={pettyCash}
           addPettyCash={addPettyCash}
           pettyConfig={pettyConfig}
+          holidayCfg={holidayCfg}
         />
       )}
       {view === "gerant" && (
@@ -471,6 +473,8 @@ export default function EleganceSystem() {
           setPayrollConfig={setPayrollConfig}
           hrLetters={hrLetters}
           addHrLetter={addHrLetter}
+          holidayCfg={holidayCfg}
+          setHolidayCfg={setHolidayCfg}
         />
       )}
       <Footer />
@@ -1575,6 +1579,142 @@ function HrLettersPanel({ employees, entries, addEntry }) {
   );
 }
 
+/* ============================ JOURS FÉRIÉS & ALERTES ========================
+   Calendrier par défaut (fixes + mobiles calculés à partir de Pâques), que le
+   gérant peut compléter (jour férié décrété par le gouvernement) ou désactiver.
+   Alertes affichées au gérant ET aux employés connectés : 48 h avant (J-2),
+   24 h avant (J-1) et le jour même. Les alertes s'affichent quand le site est
+   ouvert (pas de notification envoyée hors de l'application).
+   Les dates utilisent l'heure LOCALE de l'appareil.
+--------------------------------------------------------------------------- */
+const HOLIDAYS_DEFAULTS = { disabled: [], custom: [] };
+const HOLIDAY_HOURS = "9h AM à 2h PM"; // horaire des jours fériés indiqué sur la fiche de commande
+
+function localDateStr(d) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function easterDate(year) {
+  const a = year % 19, b = Math.floor(year / 100), c = year % 100;
+  const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(year, month - 1, day);
+}
+
+function defaultHolidays(year) {
+  const fixed = [
+    ["01-01", "Jour de l'An"], ["01-02", "Jour des Aïeux"], ["05-01", "Fête de l'Agriculture et du Travail"],
+    ["05-18", "Jour du Drapeau et de l'Université"], ["08-15", "Assomption"],
+    ["10-17", "Anniversaire de la mort de Dessalines"], ["11-01", "Toussaint"], ["11-02", "Jour des Morts"],
+    ["11-18", "Bataille de Vertières"], ["12-25", "Noël"],
+  ].map(([md, name]) => ({ key: `${year}-${md}`, date: `${year}-${md}`, name }));
+  const easter = easterDate(year);
+  const shift = (days) => { const d = new Date(easter); d.setDate(d.getDate() + days); return localDateStr(d); };
+  const movable = [
+    [-48, "Carnaval (lundi gras)"], [-47, "Carnaval (mardi gras)"], [-2, "Vendredi Saint"], [60, "Fête-Dieu"],
+  ].map(([off, name]) => ({ key: `${year}-mob${off}`, date: shift(off), name }));
+  return [...fixed, ...movable];
+}
+
+function allHolidays(cfg, fromYear, toYear) {
+  const disabled = new Set(cfg.disabled || []);
+  const list = [];
+  for (let y = fromYear; y <= toYear; y++) defaultHolidays(y).forEach((h) => list.push({ ...h, off: disabled.has(h.key) }));
+  (cfg.custom || []).forEach((h) => list.push({ key: h.id, date: h.date, name: h.name, custom: true, off: false }));
+  return list.sort((a, b) => (a.date < b.date ? -1 : 1));
+}
+
+function daysBetween(fromStr, toStr) {
+  return Math.round((new Date(toStr + "T00:00:00") - new Date(fromStr + "T00:00:00")) / 86400000);
+}
+
+function HolidayAlertBanner({ cfg }) {
+  const [today, setToday] = useState(localDateStr(new Date()));
+  useEffect(() => {
+    const t = setInterval(() => setToday(localDateStr(new Date())), 60000);
+    return () => clearInterval(t);
+  }, []);
+  const y = Number(today.slice(0, 4));
+  const near = allHolidays(cfg, y, y + 1)
+    .filter((h) => !h.off)
+    .map((h) => ({ ...h, in: daysBetween(today, h.date) }))
+    .filter((h) => h.in >= 0 && h.in <= 2);
+  if (near.length === 0) return null;
+  const label = (n) => (n === 0 ? "AUJOURD'HUI" : n === 1 ? "DEMAIN (dans 24 h)" : "Dans 48 h");
+  return (
+    <div className="mt-6 space-y-2">
+      {near.map((h) => (
+        <div key={h.key} className="rounded-2xl p-3 text-sm flex items-start gap-2" style={{ background: h.in === 2 ? "#EEF1FB" : "#FDF3E4", borderLeft: `4px solid ${h.in === 2 ? NAVY : ORANGE}` }}>
+          <CalendarDays size={16} className="mt-0.5 shrink-0" style={{ color: h.in === 2 ? NAVY : ORANGE_DEEP }} />
+          <span style={{ color: INK }}>
+            <b>{label(h.in)} — jour férié : {h.name}</b> ({new Date(h.date + "T00:00:00").toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}).
+            {" "}Horaire des jours fériés : {HOLIDAY_HOURS}.
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function HolidaysPanel({ cfg, setCfg }) {
+  const today = localDateStr(new Date());
+  const y = Number(today.slice(0, 4));
+  const upcoming = allHolidays(cfg, y, y + 1).filter((h) => h.date >= today).slice(0, 12);
+  const [date, setDate] = useState(today);
+  const [name, setName] = useState("");
+
+  const toggle = (h) => {
+    const set = new Set(cfg.disabled || []);
+    if (set.has(h.key)) set.delete(h.key); else set.add(h.key);
+    setCfg({ ...cfg, disabled: [...set] });
+  };
+  const addCustom = async (e) => {
+    e.preventDefault();
+    if (!name.trim() || !date) return;
+    await setCfg({ ...cfg, custom: [...(cfg.custom || []), { id: uid(), date, name: name.trim() }] });
+    setName("");
+  };
+  const removeCustom = (id) => setCfg({ ...cfg, custom: (cfg.custom || []).filter((h) => h.id !== id) });
+
+  return (
+    <div className="bg-white rounded-2xl p-5" style={{ boxShadow: "0 1px 2px rgba(18,17,79,0.05)" }}>
+      <div className="flex items-center gap-2 mb-1">
+        <CalendarDays size={16} style={{ color: ORANGE_DEEP }} />
+        <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Jours fériés et alertes</p>
+      </div>
+      <p className="text-xs mb-4" style={{ color: INK_SOFT }}>
+        Alertes pour le gérant et les employés à 48 h, 24 h et le jour même, quand le site est ouvert. Le calendrier par défaut est à vérifier chaque année : ajoutez un jour férié décrété par le gouvernement, ou désactivez un jour non observé.
+      </p>
+      <ul className="divide-y mb-4" style={{ borderColor: "#EFEDF6" }}>
+        {upcoming.map((h) => {
+          const n = daysBetween(today, h.date);
+          return (
+            <li key={h.key} className="flex items-center justify-between gap-2 py-2 text-sm" style={{ opacity: h.off ? 0.45 : 1 }}>
+              <span style={{ color: INK }}>
+                <b>{h.name}</b>{h.custom ? " (ajouté)" : ""}
+                <span className="block text-xs" style={{ color: INK_SOFT }}>
+                  {new Date(h.date + "T00:00:00").toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" })} · {n === 0 ? "aujourd'hui" : `dans ${n} jour(s)`}
+                </span>
+              </span>
+              {h.custom
+                ? <button onClick={() => removeCustom(h.key)} className="text-xs font-semibold" style={{ color: ORANGE_DEEP }}>Retirer</button>
+                : <button onClick={() => toggle(h)} className="text-xs font-semibold" style={{ color: NAVY }}>{h.off ? "Réactiver" : "Désactiver"}</button>}
+            </li>
+          );
+        })}
+      </ul>
+      <form onSubmit={addCustom} className="grid sm:grid-cols-[1fr_2fr_auto] gap-2">
+        <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Jour férié à ajouter (ex. décret du gouvernement)" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <button type="submit" className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold text-white" style={{ background: NAVY }}><Plus size={14} /> Ajouter</button>
+      </form>
+    </div>
+  );
+}
+
 function TopNav({ view, setView }) {
   const tabs = [
     { id: "accueil", label: "Accueil", icon: Building2 },
@@ -2119,7 +2259,7 @@ function ChangeMyPin({ employee, onChange }) {
   );
 }
 
-function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, employees, setEmployees, stockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig }) {
+function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, employees, setEmployees, stockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, holidayCfg }) {
   const [activeName, setActiveName] = useState("");
 
   const myLogsToday = useMemo(() => {
@@ -2231,6 +2371,7 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
 
       {activeName && <StockAlertBanner products={stockProducts} movements={stockMovements} />}
       {activeName && <PettyCashAlertBanner entries={pettyCash} cfg={pettyConfig} />}
+      {activeName && <HolidayAlertBanner cfg={holidayCfg} />}
 
       {!activeName ? null : (
         <div className="grid md:grid-cols-2 gap-6">
@@ -2368,7 +2509,7 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
 }
 
 /* ============================ TABLEAU DE BORD (Admin) ============================ */
-function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings, stockProducts, setStockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, setPettyConfig, payroll, addPayroll, payrollConfig, setPayrollConfig, hrLetters, addHrLetter }) {
+function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings, stockProducts, setStockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, setPettyConfig, payroll, addPayroll, payrollConfig, setPayrollConfig, hrLetters, addHrLetter, holidayCfg, setHolidayCfg }) {
   const [unlocked, setUnlocked] = useState(false);
   const [pin, setPin] = useState("");
   const [showPin, setShowPin] = useState(false);
@@ -2432,6 +2573,7 @@ function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setP
         <StockAlertBanner products={stockProducts} movements={stockMovements} />
         <PettyCashAlertBanner entries={pettyCash} cfg={pettyConfig} />
       </div>
+      <HolidayAlertBanner cfg={holidayCfg} />
 
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6 mt-8">
         <GarmentsChart garmentLogs={garmentLogs} />
@@ -2461,6 +2603,10 @@ function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setP
 
       <div className="mt-8">
         <HrLettersPanel employees={employees} entries={hrLetters} addEntry={addHrLetter} />
+      </div>
+
+      <div className="mt-8">
+        <HolidaysPanel cfg={holidayCfg} setCfg={setHolidayCfg} />
       </div>
 
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6 mt-8">
