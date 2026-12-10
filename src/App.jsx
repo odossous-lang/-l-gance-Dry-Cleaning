@@ -4,7 +4,7 @@ import {
   Users, BarChart3, Lock, Plus, Trash2, LogIn, LogOut, Search,
   MapPin, Shirt, Sparkles, Star, ChevronRight, X, Megaphone,
   ClipboardList, TimerReset, PackageCheck, PackageOpen, Eye, EyeOff,
-  CalendarDays, Building2, FileText, Download
+  CalendarDays, Building2, FileText, Download, Boxes, AlertTriangle
 } from "lucide-react";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend
@@ -275,6 +275,24 @@ function useSharedList(key, seed = []) {
   return [items, persist, ready];
 }
 
+/* Journal « ajout seulement » (mouvements de stock). Avant chaque ajout, on
+   relit la version la plus récente en base et on y fusionne la nouvelle ligne,
+   pour que deux employés qui enregistrent en même temps ne s'écrasent pas. */
+function useAppendLog(key) {
+  const [items, setItems, ready] = useSharedList(key, []);
+  const store = hasSharedStorage ? window.storage : supabaseAdapter;
+  const add = useCallback(async (entry) => {
+    let latest = items;
+    try {
+      const res = await store.get(key, true);
+      if (res && res.value) latest = JSON.parse(res.value);
+    } catch (e) { /* hors ligne : on garde la liste locale */ }
+    if (!latest.some((m) => m.id === entry.id)) latest = [entry, ...latest];
+    await setItems(latest);
+  }, [items, setItems, key, store]);
+  return [items, add, ready];
+}
+
 /* ------------------------------- Ticket UI ------------------------------- */
 function TicketCard({ children, accent = ORANGE, className = "" }) {
   return (
@@ -299,6 +317,7 @@ function Pill({ children, tone = "navy" }) {
     orange: { background: "#FCEADB", color: ORANGE_DEEP },
     green: { background: "#E4F5EA", color: "#1F7A45" },
     grey: { background: "#F1F0F4", color: INK_SOFT },
+    red: { background: "#FBE4E4", color: "#B93232" },
   }[tone];
   return (
     <span
@@ -391,6 +410,8 @@ export default function EleganceSystem() {
   const [promos, setPromos, promosReady] = useSharedList("edc:promotions", DEFAULT_PROMOS);
   const [employees, setEmployees, employeesReady] = useSharedList("edc:employees", DEFAULT_EMPLOYEES);
   const [settings, setSettings, settingsReady] = useSharedList("edc:settings", { adminPin: "2026" });
+  const [stockProducts, setStockProducts] = useSharedList("edc:stock-products", []);
+  const [stockMovements, addStockMovement] = useAppendLog("edc:stock-movements");
 
   return (
     <div className="min-h-screen w-full" style={{ background: LINEN, color: INK, fontFamily: "'Inter', sans-serif" }}>
@@ -411,6 +432,9 @@ export default function EleganceSystem() {
           setGarmentLogs={setGarmentLogs}
           employees={employees}
           setEmployees={setEmployees}
+          stockProducts={stockProducts}
+          stockMovements={stockMovements}
+          addStockMovement={addStockMovement}
         />
       )}
       {view === "gerant" && (
@@ -425,6 +449,10 @@ export default function EleganceSystem() {
           setEmployees={setEmployees}
           settings={settings}
           setSettings={setSettings}
+          stockProducts={stockProducts}
+          setStockProducts={setStockProducts}
+          stockMovements={stockMovements}
+          addStockMovement={addStockMovement}
         />
       )}
       <Footer />
@@ -464,6 +492,430 @@ const DEFAULT_EMPLOYEES = [
 ];
 
 /* ------------------------------- Top Nav --------------------------------- */
+/* ============================ GESTION DE STOCK ============================
+   Produits (détergent, cintres, sacs, etc.) gérés par le gérant. Les employés
+   enregistrent chaque consommation. La quantité restante est TOUJOURS
+   calculée à partir de l'historique des mouvements (jamais saisie à la main),
+   donc l'historique est la source de vérité.
+   Mouvements : "in" (entrée), "out" (consommation), "adjust" (correction
+   d'inventaire, quantité positive ou négative).
+--------------------------------------------------------------------------- */
+function computeStock(products, movements) {
+  const qty = {};
+  products.forEach((p) => { qty[p.id] = 0; });
+  movements.forEach((m) => {
+    if (!(m.productId in qty)) return;
+    if (m.type === "in") qty[m.productId] += Number(m.qty) || 0;
+    else if (m.type === "out") qty[m.productId] -= Number(m.qty) || 0;
+    else if (m.type === "adjust") qty[m.productId] += Number(m.qty) || 0;
+  });
+  return qty;
+}
+
+function stockStatus(quantity, threshold) {
+  if (quantity <= 0) return "rupture";
+  if (quantity <= (Number(threshold) || 0)) return "bas";
+  return "ok";
+}
+
+function StockStatusPill({ status }) {
+  if (status === "rupture") return <Pill tone="red">Rupture</Pill>;
+  if (status === "bas") return <Pill tone="orange">Stock bas</Pill>;
+  return <Pill tone="green">OK</Pill>;
+}
+
+const MOVEMENT_LABEL = { in: "Entrée", out: "Consommation", adjust: "Correction" };
+
+function StockAlertList({ products, stock }) {
+  const alerts = products
+    .filter((p) => p.active !== false)
+    .map((p) => ({ p, q: stock[p.id] ?? 0, s: stockStatus(stock[p.id] ?? 0, p.threshold) }))
+    .filter((a) => a.s !== "ok");
+  if (alerts.length === 0) return null;
+  return (
+    <div className="rounded-2xl p-4 mb-4" style={{ background: "#FDF3E4", borderLeft: `4px solid ${ORANGE}` }}>
+      <p className="text-sm font-semibold flex items-center gap-2 mb-1.5" style={{ color: ORANGE_DEEP }}>
+        <AlertTriangle size={15} /> Alertes de stock ({alerts.length})
+      </p>
+      <ul className="space-y-0.5">
+        {alerts.map(({ p, q, s }) => (
+          <li key={p.id} className="text-xs" style={{ color: INK }}>
+            <span className="font-semibold">{p.name}</span> — {s === "rupture" ? "RUPTURE" : "stock bas"} : {q} {p.unit} restant(s) (seuil {p.threshold})
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function StockAlertBanner({ products, movements }) {
+  const stock = useMemo(() => computeStock(products, movements), [products, movements]);
+  return <StockAlertList products={products} stock={stock} />;
+}
+
+/* ----- Côté employé : voir les stocks et enregistrer une consommation ----- */
+function StockEmployeePanel({ products, movements, addMovement, employeeName }) {
+  const stock = useMemo(() => computeStock(products, movements), [products, movements]);
+  const activeProducts = products.filter((p) => p.active !== false);
+  const [productId, setProductId] = useState("");
+  const [qty, setQty] = useState("");
+  const [note, setNote] = useState("");
+  const [msg, setMsg] = useState({ type: "", text: "" });
+
+  const myToday = movements
+    .filter((m) => m.type === "out" && m.employee === employeeName && m.date === todayStr())
+    .sort((a, b) => b.timestamp - a.timestamp);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    const p = activeProducts.find((x) => x.id === productId);
+    const q = parseFloat(qty);
+    if (!p) { setMsg({ type: "err", text: "Choisissez un produit." }); return; }
+    if (!q || q <= 0) { setMsg({ type: "err", text: "Entrez une quantité supérieure à 0." }); return; }
+    if (q > (stock[p.id] ?? 0)) {
+      setMsg({ type: "err", text: `Stock insuffisant : il reste ${stock[p.id] ?? 0} ${p.unit}. Prévenez le gérant.` });
+      return;
+    }
+    await addMovement({
+      id: uid(), productId: p.id, type: "out", qty: q,
+      employee: employeeName, note: note.trim(), date: todayStr(), timestamp: Date.now(),
+    });
+    setQty(""); setNote("");
+    setMsg({ type: "ok", text: "Consommation enregistrée ✓" });
+    setTimeout(() => setMsg({ type: "", text: "" }), 2500);
+  };
+
+  return (
+    <TicketCard accent="#1F7A45">
+      <div className="flex items-center gap-2 mb-1">
+        <Boxes size={16} style={{ color: ORANGE_DEEP }} />
+        <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Stock des produits</p>
+      </div>
+      <p className="text-xs mb-3" style={{ color: INK_SOFT }}>
+        Notez chaque produit que vous utilisez. Seul le gérant peut ajouter du stock.
+      </p>
+
+      {activeProducts.length === 0 ? (
+        <p className="text-sm" style={{ color: INK_SOFT }}>Aucun produit enregistré pour le moment.</p>
+      ) : (
+        <>
+          <StockAlertList products={products} stock={stock} />
+          <ul className="divide-y mb-4" style={{ borderColor: "#EFEDF6" }}>
+            {activeProducts.map((p) => {
+              const q = stock[p.id] ?? 0;
+              return (
+                <li key={p.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                  <span style={{ color: INK }}>{p.name}</span>
+                  <span className="flex items-center gap-2">
+                    <span className="font-semibold" style={{ color: NAVY_DEEP }}>{q} {p.unit}</span>
+                    <StockStatusPill status={stockStatus(q, p.threshold)} />
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+
+          <form onSubmit={submit} className="space-y-3 pt-3 border-t border-dashed" style={{ borderColor: "#E4E2EE" }}>
+            <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: INK_SOFT }}>Enregistrer une consommation</p>
+            <div className="grid grid-cols-[1fr_90px] gap-2">
+              <select
+                value={productId} onChange={(e) => { setProductId(e.target.value); setMsg({ type: "", text: "" }); }}
+                className="rounded-lg px-3 py-2.5 text-sm outline-none border bg-white" style={{ borderColor: "#E4E2EE" }}
+              >
+                <option value="">Produit…</option>
+                {activeProducts.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name} ({stock[p.id] ?? 0} {p.unit})</option>
+                ))}
+              </select>
+              <input
+                type="number" min="0" step="any" value={qty}
+                onChange={(e) => { setQty(e.target.value); setMsg({ type: "", text: "" }); }}
+                className="rounded-lg px-3 py-2.5 text-sm outline-none border text-center" style={{ borderColor: "#E4E2EE" }}
+                placeholder="Qté"
+              />
+            </div>
+            <input
+              value={note} onChange={(e) => setNote(e.target.value)}
+              className="w-full rounded-lg px-3 py-2.5 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }}
+              placeholder="Remarque (facultatif)"
+            />
+            <button type="submit" className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl font-semibold text-white text-sm" style={{ background: NAVY }}>
+              <Plus size={15} /> Enregistrer la consommation
+            </button>
+            {msg.text && (
+              <p className="text-xs text-center" style={{ color: msg.type === "ok" ? "#1F7A45" : "#D64545" }}>{msg.text}</p>
+            )}
+          </form>
+
+          {myToday.length > 0 && (
+            <div className="mt-4 pt-3 border-t border-dashed" style={{ borderColor: "#E4E2EE" }}>
+              <p className="text-xs font-semibold uppercase tracking-wide mb-1.5" style={{ color: INK_SOFT }}>Mes consommations aujourd'hui</p>
+              <ul className="space-y-1">
+                {myToday.map((m) => {
+                  const p = products.find((x) => x.id === m.productId);
+                  return (
+                    <li key={m.id} className="flex items-center justify-between text-xs" style={{ color: INK }}>
+                      <span>{p ? p.name : "Produit supprimé"} — {m.qty} {p ? p.unit : ""}</span>
+                      <span className="font-mono" style={{ color: INK_SOFT }}>{fmtTime(m.timestamp)}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </>
+      )}
+    </TicketCard>
+  );
+}
+
+/* ----- Côté gérant : produits, entrées, seuils, corrections, historique ----- */
+function StockPanel({ products, setProducts, movements, addMovement }) {
+  const stock = useMemo(() => computeStock(products, movements), [products, movements]);
+  const [name, setName] = useState("");
+  const [unit, setUnit] = useState("unités");
+  const [threshold, setThreshold] = useState("");
+  const [initial, setInitial] = useState("");
+  const [packSize, setPackSize] = useState("");
+  const [addBoxes, setAddBoxes] = useState({});   // productId -> nombre de caisses à ajouter
+  const [addQty, setAddQty] = useState({});       // productId -> quantité à ajouter
+  const [thrEdit, setThrEdit] = useState({});     // productId -> nouveau seuil
+  const [countEdit, setCountEdit] = useState({}); // productId -> quantité réellement comptée
+  const [showAll, setShowAll] = useState(false);
+  const [err, setErr] = useState("");
+
+  const createProduct = async (e) => {
+    e.preventDefault();
+    if (!name.trim()) { setErr("Donnez un nom au produit."); return; }
+    if (products.some((p) => p.name.trim().toLowerCase() === name.trim().toLowerCase())) {
+      setErr("Ce produit existe déjà."); return;
+    }
+    const p = { id: uid(), name: name.trim(), unit: unit.trim() || "unités", threshold: Number(threshold) || 0, packSize: Number(packSize) || 0, active: true, createdAt: Date.now() };
+    await setProducts([p, ...products]);
+    const q = parseFloat(initial);
+    if (q > 0) {
+      await addMovement({ id: uid(), productId: p.id, type: "in", qty: q, employee: "Gérant", note: "Stock initial", date: todayStr(), timestamp: Date.now() });
+    }
+    setName(""); setUnit("unités"); setThreshold(""); setInitial(""); setPackSize(""); setErr("");
+  };
+
+  // Produits habituels d'Élégance, créés avec un stock à 0 : le gérant ajoute
+  // ensuite les caisses reçues.
+  const addStarterProducts = async () => {
+    const starters = [
+      { name: "Cerceau", unit: "cerceaux", packSize: 500, threshold: 100 },
+      { name: "Niagara spray", unit: "sprays", packSize: 12, threshold: 12 },
+      { name: "Rouleau de plastique (linge)", unit: "rouleaux", packSize: 0, threshold: 1 },
+    ];
+    const fresh = starters
+      .filter((s) => !products.some((p) => p.name.trim().toLowerCase() === s.name.toLowerCase()))
+      .map((s) => ({ id: uid(), ...s, active: true, createdAt: Date.now() }));
+    if (fresh.length) await setProducts([...fresh, ...products]);
+  };
+
+  const restock = async (p) => {
+    const boxes = parseFloat(addBoxes[p.id]) || 0;
+    const loose = parseFloat(addQty[p.id]) || 0;
+    const q = boxes * (p.packSize || 0) + loose;
+    if (!q || q <= 0) return;
+    const note = boxes > 0 ? `Réapprovisionnement (${boxes} caisse(s) de ${p.packSize}${loose > 0 ? ` + ${loose} unité(s)` : ""})` : "Réapprovisionnement";
+    await addMovement({ id: uid(), productId: p.id, type: "in", qty: q, employee: "Gérant", note, date: todayStr(), timestamp: Date.now() });
+    setAddQty({ ...addQty, [p.id]: "" });
+    setAddBoxes({ ...addBoxes, [p.id]: "" });
+  };
+
+  const saveThreshold = async (p) => {
+    const v = parseFloat(thrEdit[p.id]);
+    if (isNaN(v) || v < 0) return;
+    await setProducts(products.map((x) => (x.id === p.id ? { ...x, threshold: v } : x)));
+    setThrEdit({ ...thrEdit, [p.id]: "" });
+  };
+
+  const applyCount = async (p) => {
+    const counted = parseFloat(countEdit[p.id]);
+    if (isNaN(counted) || counted < 0) return;
+    const delta = counted - (stock[p.id] ?? 0);
+    if (delta === 0) { setCountEdit({ ...countEdit, [p.id]: "" }); return; }
+    await addMovement({ id: uid(), productId: p.id, type: "adjust", qty: delta, employee: "Gérant", note: `Inventaire : ${counted} compté(s)`, date: todayStr(), timestamp: Date.now() });
+    setCountEdit({ ...countEdit, [p.id]: "" });
+  };
+
+  const toggleActive = (p) => setProducts(products.map((x) => (x.id === p.id ? { ...x, active: x.active === false } : x)));
+
+  const sorted = [...movements].sort((a, b) => b.timestamp - a.timestamp);
+  const shown = showAll ? sorted : sorted.slice(0, 15);
+  const productName = (id) => products.find((p) => p.id === id)?.name || "Produit supprimé";
+  const productUnit = (id) => products.find((p) => p.id === id)?.unit || "";
+
+  const byEmployee = useMemo(() => {
+    const since = Date.now() - 30 * 24 * 3600 * 1000;
+    const acc = {};
+    movements.filter((m) => m.type === "out" && m.timestamp >= since).forEach((m) => {
+      acc[m.employee] = acc[m.employee] || {};
+      acc[m.employee][m.productId] = (acc[m.employee][m.productId] || 0) + (Number(m.qty) || 0);
+    });
+    return Object.entries(acc);
+  }, [movements]);
+
+  const exportCsv = () => downloadCSV(`stock_mouvements_${todayStr()}.csv`, sorted.map((m) => ({
+    Date: m.date, Heure: fmtTime(m.timestamp), Produit: productName(m.productId), Type: MOVEMENT_LABEL[m.type] || m.type,
+    Quantité: m.type === "out" ? -m.qty : m.qty, Unité: productUnit(m.productId), Par: m.employee, Remarque: m.note || "",
+  })));
+
+  const printAction = () => {
+    printReport("Stock des produits", [
+      {
+        heading: "Stock actuel",
+        columns: ["Produit", "Quantité", "Seuil d'alerte", "État"],
+        rows: products.filter((p) => p.active !== false).map((p) => {
+          const q = stock[p.id] ?? 0;
+          const s = stockStatus(q, p.threshold);
+          return [p.name, `${q} ${p.unit}`, p.threshold, s === "rupture" ? "RUPTURE" : s === "bas" ? "Stock bas" : "OK"];
+        }),
+      },
+      {
+        heading: "Derniers mouvements",
+        columns: ["Date", "Produit", "Type", "Quantité", "Par"],
+        rows: sorted.slice(0, 40).map((m) => [m.date, productName(m.productId), MOVEMENT_LABEL[m.type] || m.type, `${m.type === "out" ? "-" : m.type === "adjust" && m.qty > 0 ? "+" : m.type === "in" ? "+" : ""}${m.qty} ${productUnit(m.productId)}`, m.employee]),
+      },
+    ]);
+  };
+
+  return (
+    <div className="bg-white rounded-2xl p-5" style={{ boxShadow: "0 1px 2px rgba(18,17,79,0.05)" }}>
+      <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
+        <div className="flex items-center gap-2">
+          <Boxes size={16} style={{ color: ORANGE_DEEP }} />
+          <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Gestion de stock</p>
+        </div>
+        <div className="flex items-center gap-3">
+          <button onClick={printAction} className="text-xs font-semibold" style={{ color: ORANGE_DEEP }}>Imprimer</button>
+          <button onClick={exportCsv} className="text-xs font-semibold" style={{ color: NAVY }}>Exporter CSV</button>
+        </div>
+      </div>
+
+      <StockAlertList products={products} stock={stock} />
+
+      {/* Nouveau produit */}
+      <form onSubmit={createProduct} className="grid sm:grid-cols-[1.4fr_1fr_1fr_1fr_1fr_auto] gap-2 mb-5">
+        <input value={name} onChange={(e) => { setName(e.target.value); setErr(""); }} placeholder="Nouveau produit (ex. Détergent)" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="Unité (litres, sacs…)" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <input type="number" min="0" step="any" value={initial} onChange={(e) => setInitial(e.target.value)} placeholder="Stock initial" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <input type="number" min="0" step="any" value={packSize} onChange={(e) => setPackSize(e.target.value)} placeholder="Unités / caisse" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <input type="number" min="0" step="any" value={threshold} onChange={(e) => setThreshold(e.target.value)} placeholder="Seuil d'alerte" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <button type="submit" className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold text-white" style={{ background: NAVY }}>
+          <Plus size={14} /> Ajouter
+        </button>
+      </form>
+      {err && <p className="text-xs -mt-3 mb-3" style={{ color: "#D64545" }}>{err}</p>}
+
+      {products.length === 0 ? (
+        <div>
+          <p className="text-sm mb-2" style={{ color: INK_SOFT }}>Aucun produit. Ajoutez le premier ci-dessus, ou créez les produits habituels.</p>
+          <button onClick={addStarterProducts} className="text-xs font-semibold px-3 py-2 rounded-lg text-white" style={{ background: NAVY }}>
+            Ajouter : cerceaux, Niagara spray, rouleaux de plastique
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {products.map((p) => {
+            const q = stock[p.id] ?? 0;
+            const inactive = p.active === false;
+            return (
+              <div key={p.id} className="rounded-xl border p-3" style={{ borderColor: "#E4E2EE", opacity: inactive ? 0.55 : 1 }}>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <p className="text-sm font-semibold" style={{ color: INK }}>{p.name}{inactive ? " (désactivé)" : ""}</p>
+                    <p className="text-xs" style={{ color: INK_SOFT }}>Seuil d'alerte : {p.threshold} {p.unit}{p.packSize > 0 ? ` · 1 caisse = ${p.packSize}` : ""}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-lg font-extrabold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>{q} <span className="text-xs font-medium">{p.unit}</span></span>
+                    <StockStatusPill status={stockStatus(q, p.threshold)} />
+                  </div>
+                </div>
+                <div className="grid sm:grid-cols-3 gap-2 mt-3">
+                  <div className="flex gap-1.5">
+                    {p.packSize > 0 && (
+                      <input type="number" min="0" step="any" value={addBoxes[p.id] || ""} onChange={(e) => setAddBoxes({ ...addBoxes, [p.id]: e.target.value })} placeholder={`Caisses (${p.packSize})`} className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none border" style={{ borderColor: "#E4E2EE" }} />
+                    )}
+                    <input type="number" min="0" step="any" value={addQty[p.id] || ""} onChange={(e) => setAddQty({ ...addQty, [p.id]: e.target.value })} placeholder={p.packSize > 0 ? "Unités +" : "Entrée +"} className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none border" style={{ borderColor: "#E4E2EE" }} />
+                    <button onClick={() => restock(p)} className="text-xs font-semibold px-2.5 rounded-lg text-white whitespace-nowrap" style={{ background: "#1F7A45" }}>Ajouter</button>
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input type="number" min="0" step="any" value={thrEdit[p.id] || ""} onChange={(e) => setThrEdit({ ...thrEdit, [p.id]: e.target.value })} placeholder="Nouveau seuil" className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none border" style={{ borderColor: "#E4E2EE" }} />
+                    <button onClick={() => saveThreshold(p)} className="text-xs font-semibold px-2.5 rounded-lg text-white whitespace-nowrap" style={{ background: NAVY }}>Seuil</button>
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input type="number" min="0" step="any" value={countEdit[p.id] || ""} onChange={(e) => setCountEdit({ ...countEdit, [p.id]: e.target.value })} placeholder="Quantité comptée" className="w-full rounded-lg px-2.5 py-1.5 text-xs outline-none border" style={{ borderColor: "#E4E2EE" }} />
+                    <button onClick={() => applyCount(p)} className="text-xs font-semibold px-2.5 rounded-lg text-white whitespace-nowrap" style={{ background: ORANGE_DEEP }}>Corriger</button>
+                  </div>
+                </div>
+                <button onClick={() => toggleActive(p)} className="text-[11px] mt-2" style={{ color: INK_SOFT }}>
+                  {inactive ? "Réactiver ce produit" : "Désactiver ce produit"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Consommation par employé (30 derniers jours) */}
+      {byEmployee.length > 0 && (
+        <div className="mt-6">
+          <p className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: INK_SOFT }}>Consommation par employé — 30 derniers jours</p>
+          <ul className="space-y-1">
+            {byEmployee.map(([emp, items]) => (
+              <li key={emp} className="text-xs" style={{ color: INK }}>
+                <span className="font-semibold">{emp}</span> : {Object.entries(items).map(([pid, q]) => `${productName(pid)} ${q} ${productUnit(pid)}`).join(" · ")}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Historique */}
+      {sorted.length > 0 && (
+        <div className="mt-6">
+          <p className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: INK_SOFT }}>Historique des mouvements</p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr style={{ color: INK_SOFT }} className="text-left">
+                  <th className="py-1.5 pr-3 font-semibold">Date</th>
+                  <th className="py-1.5 pr-3 font-semibold">Produit</th>
+                  <th className="py-1.5 pr-3 font-semibold">Type</th>
+                  <th className="py-1.5 pr-3 font-semibold">Quantité</th>
+                  <th className="py-1.5 pr-3 font-semibold">Par</th>
+                  <th className="py-1.5 font-semibold">Remarque</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((m) => (
+                  <tr key={m.id} className="border-t" style={{ borderColor: "#EFEDF6", color: INK }}>
+                    <td className="py-1.5 pr-3 whitespace-nowrap">{m.date} {fmtTime(m.timestamp)}</td>
+                    <td className="py-1.5 pr-3">{productName(m.productId)}</td>
+                    <td className="py-1.5 pr-3">{MOVEMENT_LABEL[m.type] || m.type}</td>
+                    <td className="py-1.5 pr-3 font-semibold" style={{ color: m.type === "out" || (m.type === "adjust" && m.qty < 0) ? "#D64545" : "#1F7A45" }}>
+                      {m.type === "out" ? "-" : m.qty > 0 ? "+" : ""}{m.qty} {productUnit(m.productId)}
+                    </td>
+                    <td className="py-1.5 pr-3">{m.employee}</td>
+                    <td className="py-1.5" style={{ color: INK_SOFT }}>{m.note}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {sorted.length > 15 && (
+            <button onClick={() => setShowAll(!showAll)} className="text-xs font-semibold mt-2" style={{ color: NAVY }}>
+              {showAll ? "Voir moins" : `Voir tout (${sorted.length})`}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TopNav({ view, setView }) {
   const tabs = [
     { id: "accueil", label: "Accueil", icon: Building2 },
@@ -1008,7 +1460,7 @@ function ChangeMyPin({ employee, onChange }) {
   );
 }
 
-function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, employees, setEmployees }) {
+function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, employees, setEmployees, stockProducts, stockMovements, addStockMovement }) {
   const [activeName, setActiveName] = useState("");
 
   const myLogsToday = useMemo(() => {
@@ -1117,6 +1569,8 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
           </div>
         </div>
       )}
+
+      {activeName && <StockAlertBanner products={stockProducts} movements={stockMovements} />}
 
       {!activeName ? null : (
         <div className="grid md:grid-cols-2 gap-6">
@@ -1232,12 +1686,23 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
           </TicketCard>
         </div>
       )}
+
+      {activeName && (
+        <div className="mt-6">
+          <StockEmployeePanel
+            products={stockProducts}
+            movements={stockMovements}
+            addMovement={addStockMovement}
+            employeeName={activeName}
+          />
+        </div>
+      )}
     </div>
   );
 }
 
 /* ============================ TABLEAU DE BORD (Admin) ============================ */
-function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings }) {
+function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings, stockProducts, setStockProducts, stockMovements, addStockMovement }) {
   const [unlocked, setUnlocked] = useState(false);
   const [pin, setPin] = useState("");
   const [showPin, setShowPin] = useState(false);
@@ -1297,6 +1762,10 @@ function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setP
 
       <MissedClockoutAlert clockLogs={clockLogs} />
 
+      <div className="mt-6 empty:hidden">
+        <StockAlertBanner products={stockProducts} movements={stockMovements} />
+      </div>
+
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6 mt-8">
         <GarmentsChart garmentLogs={garmentLogs} />
         <AttendancePanel clockLogs={clockLogs} />
@@ -1304,6 +1773,15 @@ function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setP
 
       <div className="mt-8">
         <DailyReportPanel garmentLogs={garmentLogs} />
+      </div>
+
+      <div className="mt-8">
+        <StockPanel
+          products={stockProducts}
+          setProducts={setStockProducts}
+          movements={stockMovements}
+          addMovement={addStockMovement}
+        />
       </div>
 
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6 mt-8">
