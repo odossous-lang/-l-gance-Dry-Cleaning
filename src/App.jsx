@@ -2400,7 +2400,187 @@ function AttendancePanel({ clockLogs }) {
   );
 }
 
+/* ============================ FICHES DE COMMANDE ============================
+   Reproduit la fiche papier d'Élégance (articles, quantités, prix, total, payé,
+   balance, rendez-vous, remarques) et la relie à une demande client : nom,
+   téléphone, date et numéro (ticket) sont remplis automatiquement. La fiche
+   est enregistrée dans la demande. « Imprimer / PDF » ouvre la fiche prête à
+   imprimer ; dans la fenêtre d'impression, choisir « Enregistrer au format PDF »
+   pour la télécharger.
+--------------------------------------------------------------------------- */
+const FICHE_ARTICLES = ["Pantalon", "Costume", "Veste", "Chemise", "Gilet", "Robe", "Robe de Mariage", "Corsage", "Jupe", "Maillot", "Complet", "Torge", "AUTRES"];
+const FICHE_DAYS = ["Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam"];
+const FICHE_SERVICES = [["dry", "Dry"], ["press", "Press"], ["immediate", "Immédiat"], ["toTreat", "à traiter"]];
+
+function emptyFiche() {
+  return { address: "", lines: {}, services: {}, paid: "", payMode: "", chequeNo: "", days: [], remarks: "" };
+}
+
+function ficheLineAmount(l) {
+  const q = parseFloat(l?.qty), p = parseFloat(l?.price);
+  return q > 0 && p > 0 ? q * p : 0;
+}
+
+function ficheTotals(f) {
+  const total = FICHE_ARTICLES.reduce((s, a) => s + ficheLineAmount(f.lines?.[a]), 0);
+  const paid = parseFloat(f.paid) || 0;
+  return { total, paid, balance: Math.max(0, total - paid) };
+}
+
+function openFichePrint(req, fiche) {
+  const f = { ...emptyFiche(), ...(fiche || {}) };
+  const t = ficheTotals(f);
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+  const money = (n) => (n > 0 ? Number(n).toLocaleString("fr-FR", { maximumFractionDigits: 0 }) : "");
+  const box = (on) => (on ? "&#9746;" : "&#9744;");
+  const printDate = new Date().toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
+  const dateStr = req ? new Date(req.createdAt).toLocaleDateString("fr-FR") : "";
+  const no = req ? ticketNumber(req.id) : "";
+
+  const rows = FICHE_ARTICLES.map((a) => {
+    const l = f.lines[a] || {};
+    const amt = ficheLineAmount(l);
+    return `<tr><td class="c">${esc(l.qty)}</td><td class="art${a === "AUTRES" ? " b" : ""}">${esc(a)}</td><td>${esc(l.desc)}</td><td class="r">${esc(l.price)}</td><td class="r">${money(amt)}</td></tr>`;
+  }).join("");
+
+  const win = window.open("", "_blank", "width=900,height=1000");
+  if (!win) return;
+  win.document.write(`<html><head><title>Fiche ${esc(no) || "vierge"}</title><style>
+    @page { size: A4; margin: 10mm; }
+    body { font-family: "Times New Roman", serif; color: #000; margin: 0; padding: 14px; }
+    @media print { body { padding: 0; } }
+    .head { display: flex; align-items: center; gap: 14px; border-bottom: 3px double #000; padding-bottom: 6px; }
+    .head img { width: 95px; }
+    .head .t { font-family: Calibri, Arial, sans-serif; font-weight: 700; font-size: 13px; line-height: 1.45; }
+    .meta { display: flex; justify-content: space-between; align-items: flex-end; margin: 10px 0 4px; font-size: 14px; }
+    .no { border: 1.5px solid #000; padding: 3px 10px; min-width: 120px; font-weight: 700; }
+    .line { font-size: 14px; margin: 4px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { background: #FFC000; border: 1px solid #000; padding: 5px; }
+    td { border: 1px solid #000; padding: 4px 6px; height: 21px; }
+    td.c { text-align: center; } td.r { text-align: right; } td.art { font-weight: 700; font-style: italic; } td.b { font-style: normal; }
+    .tot td { height: 24px; }
+    .total { background: #A6A6A6; color: #C00000; font-weight: 700; }
+    .paye { font-weight: 700; }
+    .bal { background: #FFFF00; color: #1a8f3a; font-weight: 700; font-style: italic; }
+    .small { font-size: 11px; font-style: italic; text-align: center; margin: 6px 0 0; font-weight: 700; }
+    .slogan { text-align: center; color: #C00000; font-size: 18px; font-weight: 700; margin-top: 10px; }
+    .printed { text-align: right; font-size: 10px; color: #666; margin-top: 8px; font-family: Arial, sans-serif; }
+  </style></head><body>
+    <div class="head"><img src="${LOGO_DATA_URI}" />
+      <div class="t">113 bis, Rue Clerveaux, Gonaïves, Haïti<br/>Téls : (509) 4789-3303 / 4789-3031 / 3808-5014<br/>E-mail : elegancedrycleaning@gmail.com</div></div>
+    <div class="meta"><div><b>Date</b> ${esc(dateStr) || "____/___/ 20__"} &nbsp;&nbsp; <b>Client :</b> ${esc(req?.name) || "________________________"}</div><div>No <span class="no">${esc(no) || "&nbsp;"}</span></div></div>
+    <div class="line">Adresse : ${esc(f.address) || "__________________"} &nbsp;&nbsp; Tel : ${esc(req?.phone) || "____________________"}</div>
+    <table>
+      <tr><th style="width:9%">Qté</th><th style="width:22%">Article</th><th>Description</th><th style="width:13%">Px Unité</th><th style="width:15%">Montant</th></tr>
+      ${rows}
+      <tr><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr class="tot"><td colspan="3">${FICHE_SERVICES.map(([k, label]) => `${label} ${box(f.services[k])}`).join(" &nbsp;&nbsp; ")}</td><td class="total">TOTAL</td><td class="r"><b>${money(t.total)}</b></td></tr>
+      <tr class="tot"><td colspan="3"></td><td class="paye">PAYE</td><td class="r"><b>${money(t.paid)}</b></td></tr>
+      <tr class="tot"><td colspan="3">${box(f.payMode === "cheque")} Chèque # : ${esc(f.chequeNo) || "______"} &nbsp;&nbsp;&nbsp;&nbsp; ${box(f.payMode === "cash")} Cash</td><td class="bal">Balance</td><td class="r"><b>${t.total > 0 ? money(t.balance) || "0" : ""}</b></td></tr>
+      <tr><td colspan="5"><b>Rendez-Vous :</b> &nbsp; ${FICHE_DAYS.map((d) => `${d} ${box(f.days.includes(d))}`).join(" &nbsp; ")}</td></tr>
+      <tr><td colspan="5"><b>Remarques</b> : ${esc(f.remarks) || "_______________________________________________"}</td></tr>
+    </table>
+    <p class="small">L’Élégance décline toute responsabilité pour le linge non réclamé après 90 jours ouvrables.<br/>Dimanches et les jours fériés de 9h AM à 2h PM.<br/>Livraison ne se fera sans cette fiche</p>
+    <p class="slogan">Le Charme du Linge Propre !!!</p>
+    <p class="printed">Imprimé le ${esc(printDate)}</p>
+  </body></html>`);
+  win.document.close();
+  win.focus();
+  setTimeout(() => win.print(), 300);
+}
+
+function FicheModal({ request, onClose, onSave }) {
+  const [f, setF] = useState(() => ({ ...emptyFiche(), ...(request.fiche || {}) }));
+  const t = ficheTotals(f);
+  const setLine = (a, field, value) => setF((prev) => ({ ...prev, lines: { ...prev.lines, [a]: { ...(prev.lines[a] || {}), [field]: value } } }));
+  const toggleDay = (d) => setF((prev) => ({ ...prev, days: prev.days.includes(d) ? prev.days.filter((x) => x !== d) : [...prev.days, d] }));
+  const toggleService = (k) => setF((prev) => ({ ...prev, services: { ...prev.services, [k]: !prev.services[k] } }));
+  const inp = "rounded-lg px-2 py-1.5 text-xs outline-none border w-full";
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4" style={{ background: "rgba(18,17,79,0.45)" }} onClick={onClose}>
+      <div className="bg-white rounded-2xl w-full max-w-3xl p-5 my-6" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-3 gap-2">
+          <div>
+            <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Fiche de commande · {ticketNumber(request.id)}</p>
+            <p className="text-xs" style={{ color: INK_SOFT }}>{request.name} · {request.phone} · {new Date(request.createdAt).toLocaleDateString("fr-FR")}</p>
+          </div>
+          <button onClick={onClose} style={{ color: INK_SOFT }}><X size={18} /></button>
+        </div>
+
+        <input value={f.address} onChange={(e) => setF({ ...f, address: e.target.value })} placeholder="Adresse du client" className={`${inp} mb-3`} style={{ borderColor: "#E4E2EE" }} />
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs min-w-[520px]">
+            <thead>
+              <tr style={{ background: "#FFC000" }}>
+                <th className="p-1.5 w-16">Qté</th><th className="p-1.5 text-left w-36">Article</th><th className="p-1.5 text-left">Description</th><th className="p-1.5 w-24">Px unité</th><th className="p-1.5 w-24 text-right">Montant</th>
+              </tr>
+            </thead>
+            <tbody>
+              {FICHE_ARTICLES.map((a) => {
+                const l = f.lines[a] || {};
+                const amt = ficheLineAmount(l);
+                return (
+                  <tr key={a} className="border-b" style={{ borderColor: "#EFEDF6" }}>
+                    <td className="p-1"><input type="number" min="0" value={l.qty || ""} onChange={(e) => setLine(a, "qty", e.target.value)} className={`${inp} text-center`} style={{ borderColor: "#E4E2EE" }} /></td>
+                    <td className="p-1 font-semibold italic" style={{ color: INK }}>{a}</td>
+                    <td className="p-1"><input value={l.desc || ""} onChange={(e) => setLine(a, "desc", e.target.value)} className={inp} style={{ borderColor: "#E4E2EE" }} placeholder={a === "AUTRES" ? "Préciser l'article" : ""} /></td>
+                    <td className="p-1"><input type="number" min="0" value={l.price || ""} onChange={(e) => setLine(a, "price", e.target.value)} className={`${inp} text-right`} style={{ borderColor: "#E4E2EE" }} /></td>
+                    <td className="p-1 text-right font-semibold" style={{ color: NAVY_DEEP }}>{amt > 0 ? fmtMoney(amt) : ""}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3 text-xs" style={{ color: INK }}>
+          {FICHE_SERVICES.map(([k, label]) => (
+            <label key={k} className="inline-flex items-center gap-1.5"><input type="checkbox" checked={!!f.services[k]} onChange={() => toggleService(k)} />{label}</label>
+          ))}
+        </div>
+
+        <div className="grid sm:grid-cols-3 gap-3 mt-4">
+          <div className="rounded-xl p-3" style={{ background: "#A6A6A622" }}><p className="text-xs" style={{ color: INK_SOFT }}>TOTAL</p><p className="text-lg font-extrabold" style={{ color: "#C00000" }}>{fmtMoney(t.total)}</p></div>
+          <div className="rounded-xl p-3 border" style={{ borderColor: "#E4E2EE" }}>
+            <p className="text-xs" style={{ color: INK_SOFT }}>PAYÉ (HTG)</p>
+            <input type="number" min="0" value={f.paid} onChange={(e) => setF({ ...f, paid: e.target.value })} className={`${inp} mt-1`} style={{ borderColor: "#E4E2EE" }} placeholder="0" />
+          </div>
+          <div className="rounded-xl p-3" style={{ background: "#FFFF0033" }}><p className="text-xs" style={{ color: INK_SOFT }}>BALANCE</p><p className="text-lg font-extrabold" style={{ color: "#1a8f3a" }}>{fmtMoney(t.balance)}</p></div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mt-3 text-xs" style={{ color: INK }}>
+          <label className="inline-flex items-center gap-1.5"><input type="radio" name="paymode" checked={f.payMode === "cash"} onChange={() => setF({ ...f, payMode: "cash" })} />Cash</label>
+          <label className="inline-flex items-center gap-1.5"><input type="radio" name="paymode" checked={f.payMode === "cheque"} onChange={() => setF({ ...f, payMode: "cheque" })} />Chèque</label>
+          {f.payMode === "cheque" && <input value={f.chequeNo} onChange={(e) => setF({ ...f, chequeNo: e.target.value })} placeholder="N° du chèque" className={`${inp} !w-36`} style={{ borderColor: "#E4E2EE" }} />}
+        </div>
+
+        <div className="mt-3">
+          <p className="text-xs font-semibold mb-1" style={{ color: INK_SOFT }}>Rendez-vous</p>
+          <div className="flex flex-wrap gap-2">
+            {FICHE_DAYS.map((d) => (
+              <button key={d} type="button" onClick={() => toggleDay(d)} className="px-3 py-1 rounded-full text-xs font-semibold border" style={{ background: f.days.includes(d) ? NAVY : "white", color: f.days.includes(d) ? "white" : INK, borderColor: f.days.includes(d) ? NAVY : "#E4E2EE" }}>{d}</button>
+            ))}
+          </div>
+        </div>
+
+        <input value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} placeholder="Remarques" className={`${inp} mt-3`} style={{ borderColor: "#E4E2EE" }} />
+
+        <div className="flex flex-wrap justify-end gap-2 mt-5">
+          <button onClick={() => openFichePrint(request, f)} className="text-sm font-semibold px-4 py-2 rounded-lg border" style={{ borderColor: ORANGE_DEEP, color: ORANGE_DEEP }}>Imprimer / PDF</button>
+          <button onClick={() => { onSave(f); onClose(); }} className="text-sm font-semibold px-4 py-2 rounded-lg text-white" style={{ background: NAVY }}>Enregistrer la fiche</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function RequestsPanel({ requests, setRequests }) {
+  const [ficheId, setFicheId] = useState(null);
+  const ficheReq = requests.find((r) => r.id === ficheId) || null;
+  const saveFiche = (id, fiche) => setRequests(requests.map((r) => (r.id === id ? { ...r, fiche } : r)));
   const cycle = { "Nouveau": "En cours", "En cours": "Traité", "Traité": "Nouveau" };
 
   const advance = (id) => {
@@ -2425,6 +2605,9 @@ function RequestsPanel({ requests, setRequests }) {
           <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Demandes clients</p>
         </div>
         <div className="flex items-center gap-3">
+          <button onClick={() => openFichePrint(null, null)} className="text-xs font-semibold" style={{ color: NAVY }}>
+            Fiche vierge
+          </button>
           <button
             onClick={() =>
               printReport("Demandes clients", [
@@ -2473,11 +2656,15 @@ function RequestsPanel({ requests, setRequests }) {
                       <WhatsAppIcon size={16} />
                     </a>
                   ) : null}
+                  <button onClick={() => setFicheId(r.id)} title="Fiche de commande" style={{ color: r.fiche ? "#1F7A45" : NAVY }}><FileText size={15} /></button>
                   <button onClick={() => remove(r.id)} style={{ color: INK_SOFT }}><Trash2 size={14} /></button>
                 </div>
               </div>
               <div className="flex items-center justify-between mt-2">
-                <span className="text-[11px] font-mono" style={{ color: INK_SOFT, fontFamily: "'DM Mono', monospace" }}>{ticketNumber(r.id)}</span>
+                <span className="text-[11px] font-mono" style={{ color: INK_SOFT, fontFamily: "'DM Mono', monospace" }}>
+                  {ticketNumber(r.id)}
+                  {r.fiche && ficheTotals(r.fiche).total > 0 ? ` · Fiche ${fmtMoney(ficheTotals(r.fiche).total)} · balance ${fmtMoney(ficheTotals(r.fiche).balance)}` : ""}
+                </span>
                 <button onClick={() => advance(r.id)}>
                   <StatusPill status={r.status} />
                 </button>
@@ -2486,6 +2673,7 @@ function RequestsPanel({ requests, setRequests }) {
           ))}
         </div>
       )}
+      {ficheReq && <FicheModal key={ficheReq.id} request={ficheReq} onClose={() => setFicheId(null)} onSave={(f) => saveFiche(ficheReq.id, f)} />}
     </div>
   );
 }
