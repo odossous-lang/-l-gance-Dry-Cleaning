@@ -428,6 +428,7 @@ export default function EleganceSystem() {
           promos={promos}
           requests={requests}
           setRequests={setRequests}
+          holidayCfg={holidayCfg}
         />
       )}
       {view === "employe" && (
@@ -1582,8 +1583,9 @@ function HrLettersPanel({ employees, entries, addEntry }) {
 /* ============================ JOURS FÉRIÉS & ALERTES ========================
    Calendrier par défaut (fixes + mobiles calculés à partir de Pâques), que le
    gérant peut compléter (jour férié décrété par le gouvernement) ou désactiver.
-   Alertes affichées au gérant ET aux employés connectés : 48 h avant (J-2),
-   24 h avant (J-1) et le jour même. Les alertes s'affichent quand le site est
+   Alertes affichées aux EMPLOYÉS connectés (pas au gérant) : 48 h avant (J-2),
+   24 h avant (J-1) et le jour même. Les clients voient une annonce sur la page
+   d'accueil (HolidayPublicNotice). Les alertes s'affichent quand le site est
    ouvert (pas de notification envoyée hors de l'application).
    Les dates utilisent l'heure LOCALE de l'appareil.
 --------------------------------------------------------------------------- */
@@ -1659,6 +1661,38 @@ function HolidayAlertBanner({ cfg }) {
   );
 }
 
+/* Annonce PUBLIQUE (page d'accueil, visible par les clients) : prochain jour férié
+   dans les HOLIDAY_PUBLIC_DAYS_AHEAD jours à venir. */
+const HOLIDAY_PUBLIC_DAYS_AHEAD = 7;
+
+function HolidayPublicNotice({ cfg }) {
+  const today = localDateStr(new Date());
+  const y = Number(today.slice(0, 4));
+  const next = allHolidays(cfg, y, y + 1)
+    .filter((h) => !h.off)
+    .map((h) => ({ ...h, in: daysBetween(today, h.date) }))
+    .filter((h) => h.in >= 0 && h.in <= HOLIDAY_PUBLIC_DAYS_AHEAD);
+  if (next.length === 0) return null;
+  return (
+    <div className="mb-5 space-y-2">
+      {next.map((h) => (
+        <div key={h.key} className="rounded-2xl p-4 flex items-start gap-3" style={{ background: "#FDF3E4", borderLeft: `4px solid ${ORANGE}` }}>
+          <CalendarDays size={18} className="mt-0.5 shrink-0" style={{ color: ORANGE_DEEP }} />
+          <div className="text-sm" style={{ color: INK }}>
+            <p className="font-bold" style={{ color: NAVY_DEEP }}>
+              Jour férié — {h.name}{h.in === 0 ? " (aujourd'hui)" : h.in === 1 ? " (demain)" : ""}
+            </p>
+            <p>
+              {new Date(h.date + "T00:00:00").toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}
+              {" "}· Horaire des jours fériés : {HOLIDAY_HOURS}.
+            </p>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function HolidaysPanel({ cfg, setCfg }) {
   const today = localDateStr(new Date());
   const y = Number(today.slice(0, 4));
@@ -1686,7 +1720,7 @@ function HolidaysPanel({ cfg, setCfg }) {
         <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Jours fériés et alertes</p>
       </div>
       <p className="text-xs mb-4" style={{ color: INK_SOFT }}>
-        Alertes pour le gérant et les employés à 48 h, 24 h et le jour même, quand le site est ouvert. Le calendrier par défaut est à vérifier chaque année : ajoutez un jour férié décrété par le gouvernement, ou désactivez un jour non observé.
+        Les EMPLOYÉS reçoivent une alerte à 48 h, 24 h et le jour même (quand ils ouvrent le site). Les CLIENTS voient une annonce sur la page d'accueil dans les 7 jours qui précèdent le jour férié. Le calendrier par défaut est à vérifier chaque année : ajoutez un jour férié décrété par le gouvernement, ou désactivez un jour non observé.
       </p>
       <ul className="divide-y mb-4" style={{ borderColor: "#EFEDF6" }}>
         {upcoming.map((h) => {
@@ -1772,7 +1806,7 @@ function Footer() {
 }
 
 /* ============================ ACCUEIL (Client) ============================ */
-function AccueilView({ promos, requests, setRequests }) {
+function AccueilView({ promos, requests, setRequests, holidayCfg }) {
   const [showTrack, setShowTrack] = useState(false);
 
   const services = [
@@ -1851,6 +1885,7 @@ function AccueilView({ promos, requests, setRequests }) {
 
       {/* AFFICHES & ANNONCES (images qui défilent) */}
       <section className="max-w-3xl mx-auto px-4 sm:px-6 -mt-10 relative z-10 mb-10">
+        {holidayCfg && <HolidayPublicNotice cfg={holidayCfg} />}
         <div className="flex items-center gap-2 mb-4">
           <Megaphone size={18} style={{ color: ORANGE_DEEP }} />
           <h2 className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>
@@ -2573,7 +2608,6 @@ function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setP
         <StockAlertBanner products={stockProducts} movements={stockMovements} />
         <PettyCashAlertBanner entries={pettyCash} cfg={pettyConfig} />
       </div>
-      <HolidayAlertBanner cfg={holidayCfg} />
 
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6 mt-8">
         <GarmentsChart garmentLogs={garmentLogs} />
