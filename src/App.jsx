@@ -290,7 +290,8 @@ function useAppendLog(key) {
     if (!latest.some((m) => m.id === entry.id)) latest = [entry, ...latest];
     await setItems(latest);
   }, [items, setItems, key, store]);
-  return [items, add, ready];
+  const clear = useCallback(async () => { await setItems([]); }, [setItems]);
+  return [items, add, ready, clear];
 }
 
 /* ------------------------------- Ticket UI ------------------------------- */
@@ -411,11 +412,12 @@ export default function EleganceSystem() {
   const [employees, setEmployees, employeesReady] = useSharedList("edc:employees", DEFAULT_EMPLOYEES);
   const [settings, setSettings, settingsReady] = useSharedList("edc:settings", { adminPin: "2026" });
   const [stockProducts, setStockProducts] = useSharedList("edc:stock-products", []);
-  const [stockMovements, addStockMovement] = useAppendLog("edc:stock-movements");
-  const [pettyCash, addPettyCash] = useAppendLog("edc:petty-cash");
+  const [stockMovements, addStockMovement, , clearStockMovements] = useAppendLog("edc:stock-movements");
+  const [pettyCash, addPettyCash, , clearPettyCash] = useAppendLog("edc:petty-cash");
   const [pettyConfig, setPettyConfig] = useSharedList("edc:petty-cash-config", PETTY_CASH_DEFAULTS);
-  const [payroll, addPayroll] = useAppendLog("edc:payroll");
-  const [hrLetters, addHrLetter] = useAppendLog("edc:hr-letters");
+  const [payroll, addPayroll, , clearPayroll] = useAppendLog("edc:payroll");
+  const [hrLetters, addHrLetter, , clearHrLetters] = useAppendLog("edc:hr-letters");
+  const [advances, addAdvance, , clearAdvances] = useAppendLog("edc:advances");
   const [holidayCfg, setHolidayCfg] = useSharedList("edc:holidays-config", HOLIDAYS_DEFAULTS);
   const [payrollConfig, setPayrollConfig] = useSharedList("edc:payroll-config", PAYROLL_DEFAULTS);
 
@@ -446,6 +448,8 @@ export default function EleganceSystem() {
           addPettyCash={addPettyCash}
           pettyConfig={pettyConfig}
           holidayCfg={holidayCfg}
+          advances={advances}
+          addAdvance={addAdvance}
         />
       )}
       {view === "gerant" && (
@@ -474,6 +478,11 @@ export default function EleganceSystem() {
           setPayrollConfig={setPayrollConfig}
           hrLetters={hrLetters}
           addHrLetter={addHrLetter}
+          advances={advances}
+          addAdvance={addAdvance}
+          setClockLogs={setClockLogs}
+          setGarmentLogs={setGarmentLogs}
+          clearers={{ clearStockMovements, clearPettyCash, clearPayroll, clearHrLetters, clearAdvances }}
         />
       )}
       <Footer />
@@ -1766,6 +1775,282 @@ function HolidaysPanel({ cfg, setCfg }) {
   );
 }
 
+/* ============================ AVANCES SUR SALAIRE ============================
+   L'employé fait une demande (montant + motif). Le gérant approuve ou refuse,
+   puis enregistre les retenues faites sur les salaires jusqu'à remboursement.
+   Journal « ajout seulement » : rien n'est supprimé, l'état est recalculé.
+   Événements : request, decision, repay, cancel.
+--------------------------------------------------------------------------- */
+function advanceStates(events) {
+  return events
+    .filter((e) => e.kind === "request")
+    .map((r) => {
+      const decision = events.filter((e) => e.kind === "decision" && e.ref === r.id).sort((a, b) => a.timestamp - b.timestamp)[0];
+      const cancelled = events.some((e) => e.kind === "cancel" && e.ref === r.id);
+      const repaid = events.filter((e) => e.kind === "repay" && e.ref === r.id).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const status = decision ? decision.decision : cancelled ? "cancelled" : "pending";
+      return { ...r, status, note: decision?.note || "", decidedAt: decision?.timestamp, repaid, balance: status === "approved" ? Math.max(0, r.amount - repaid) : 0 };
+    })
+    .sort((a, b) => b.timestamp - a.timestamp);
+}
+
+const ADVANCE_LABEL = { pending: "En attente", approved: "Approuvée", refused: "Refusée", cancelled: "Annulée" };
+function AdvancePill({ status }) {
+  const tone = { pending: "orange", approved: "green", refused: "red", cancelled: "grey" }[status];
+  return <Pill tone={tone}>{ADVANCE_LABEL[status]}</Pill>;
+}
+
+/* ----- Côté employé : demander une avance et suivre ses demandes ----- */
+function AdvanceEmployeePanel({ events, addEvent, employeeName }) {
+  const mine = useMemo(() => advanceStates(events).filter((a) => a.employee === employeeName), [events, employeeName]);
+  const [amount, setAmount] = useState("");
+  const [reason, setReason] = useState("");
+  const [msg, setMsg] = useState({ type: "", text: "" });
+  const flash = (type, text) => { setMsg({ type, text }); setTimeout(() => setMsg({ type: "", text: "" }), 4000); };
+  const hasPending = mine.some((a) => a.status === "pending");
+  const owed = mine.reduce((s, a) => s + a.balance, 0);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    const a = parseFloat(amount);
+    if (!a || a <= 0) { flash("err", "Entrez un montant supérieur à 0."); return; }
+    if (!reason.trim()) { flash("err", "Indiquez le motif de la demande."); return; }
+    if (hasPending) { flash("err", "Vous avez déjà une demande en attente de réponse."); return; }
+    await addEvent({ id: uid(), kind: "request", employee: employeeName, amount: a, reason: reason.trim(), date: todayStr(), timestamp: Date.now() });
+    setAmount(""); setReason("");
+    flash("ok", "Demande envoyée au gérant ✓");
+  };
+  const cancel = (a) => addEvent({ id: uid(), kind: "cancel", ref: a.id, date: todayStr(), timestamp: Date.now() });
+
+  return (
+    <TicketCard accent="#B84A9C">
+      <div className="flex items-center gap-2 mb-1">
+        <Wallet size={16} style={{ color: ORANGE_DEEP }} />
+        <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Avance sur salaire</p>
+      </div>
+      <p className="text-xs mb-3" style={{ color: INK_SOFT }}>Faites votre demande ici. Le gérant l'approuve ou la refuse. Une avance approuvée est retenue ensuite sur votre salaire.</p>
+      {owed > 0 && (
+        <div className="rounded-xl p-3 mb-3 flex items-center justify-between" style={{ background: NAVY_TINT }}>
+          <span className="text-xs" style={{ color: INK_SOFT }}>Reste à rembourser</span>
+          <span className="text-lg font-extrabold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>{fmtMoney(owed)}</span>
+        </div>
+      )}
+      <form onSubmit={submit} className="space-y-3">
+        <input type="number" min="0" step="any" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Montant demandé (HTG)" className="w-full rounded-lg px-3 py-2.5 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Motif de la demande" className="w-full rounded-lg px-3 py-2.5 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <button type="submit" className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl font-semibold text-white text-sm" style={{ background: NAVY }}><Send size={15} /> Envoyer la demande</button>
+        {msg.text && <p className="text-xs text-center" style={{ color: msg.type === "ok" ? "#1F7A45" : "#D64545" }}>{msg.text}</p>}
+      </form>
+      {mine.length > 0 && (
+        <div className="mt-4 pt-3 border-t border-dashed" style={{ borderColor: "#E4E2EE" }}>
+          <p className="text-xs font-semibold mb-2" style={{ color: INK_SOFT }}>Mes demandes</p>
+          <ul className="space-y-2">
+            {mine.map((a) => (
+              <li key={a.id} className="text-xs" style={{ color: INK }}>
+                <div className="flex items-center justify-between gap-2">
+                  <span><b>{fmtMoney(a.amount)}</b> · {a.date}</span>
+                  <AdvancePill status={a.status} />
+                </div>
+                <p style={{ color: INK_SOFT }}>{a.reason}</p>
+                {a.status === "approved" && <p style={{ color: INK_SOFT }}>Reste à rembourser : {fmtMoney(a.balance)}</p>}
+                {a.status === "refused" && a.note && <p style={{ color: "#B93232" }}>Réponse du gérant : {a.note}</p>}
+                {a.status === "pending" && <button onClick={() => cancel(a)} className="font-semibold mt-0.5" style={{ color: ORANGE_DEEP }}>Annuler ma demande</button>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </TicketCard>
+  );
+}
+
+/* ----- Côté gérant : décider, suivre les retenues ----- */
+function AdvancePanel({ events, addEvent }) {
+  const states = useMemo(() => advanceStates(events), [events]);
+  const pending = states.filter((a) => a.status === "pending");
+  const approved = states.filter((a) => a.status === "approved");
+  const outstanding = approved.reduce((s, a) => s + a.balance, 0);
+  const [notes, setNotes] = useState({});
+  const [repay, setRepay] = useState({});
+  const [msg, setMsg] = useState("");
+
+  const byEmployee = useMemo(() => {
+    const acc = {};
+    approved.filter((a) => a.balance > 0).forEach((a) => { acc[a.employee] = (acc[a.employee] || 0) + a.balance; });
+    return Object.entries(acc).sort((a, b) => b[1] - a[1]);
+  }, [approved]);
+
+  const decide = (a, decision) => {
+    if (decision === "refused" && !(notes[a.id] || "").trim()) { setMsg("Indiquez un motif de refus."); return; }
+    setMsg("");
+    addEvent({ id: uid(), kind: "decision", ref: a.id, decision, note: (notes[a.id] || "").trim(), date: todayStr(), timestamp: Date.now() });
+  };
+  const saveRepay = async (a) => {
+    const v = parseFloat(repay[a.id]);
+    if (!v || v <= 0) return;
+    if (v > a.balance) { setMsg(`La retenue dépasse le solde (${fmtMoney(a.balance)}).`); return; }
+    setMsg("");
+    await addEvent({ id: uid(), kind: "repay", ref: a.id, amount: v, date: todayStr(), timestamp: Date.now() });
+    setRepay({ ...repay, [a.id]: "" });
+  };
+
+  const exportCsv = () => downloadCSV(`avances_${todayStr()}.csv`, states.map((a) => ({
+    Date: a.date, Employé: a.employee, "Montant (HTG)": a.amount, Motif: a.reason, Statut: ADVANCE_LABEL[a.status], "Retenu (HTG)": a.repaid, "Reste (HTG)": a.balance, Réponse: a.note,
+  })));
+  const printAction = () => printReport("Avances sur salaire", [
+    { heading: "Soldes à retenir", columns: ["Employé", "Reste à retenir"], rows: byEmployee.length ? byEmployee.map(([n, v]) => [n, fmtMoney(v)]) : [["Aucune avance en cours", ""]] },
+    { heading: "Toutes les demandes", columns: ["Date", "Employé", "Montant", "Statut", "Retenu", "Reste", "Motif"], rows: states.map((a) => [a.date, a.employee, fmtMoney(a.amount), ADVANCE_LABEL[a.status], fmtMoney(a.repaid), fmtMoney(a.balance), a.reason]) },
+  ]);
+
+  return (
+    <div className="bg-white rounded-2xl p-5" style={{ boxShadow: "0 1px 2px rgba(18,17,79,0.05)" }}>
+      <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
+        <div className="flex items-center gap-2">
+          <Wallet size={16} style={{ color: ORANGE_DEEP }} />
+          <p className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>Avances sur salaire</p>
+        </div>
+        <div className="flex items-center gap-3">
+          <button onClick={printAction} className="text-xs font-semibold" style={{ color: ORANGE_DEEP }}>Imprimer</button>
+          <button onClick={exportCsv} className="text-xs font-semibold" style={{ color: NAVY }}>Exporter CSV</button>
+        </div>
+      </div>
+
+      <div className="grid sm:grid-cols-2 gap-3 mb-4">
+        <div className="rounded-xl p-3" style={{ background: "#FDF3E4" }}><p className="text-xs" style={{ color: INK_SOFT }}>Demandes en attente</p><p className="text-2xl font-extrabold" style={{ fontFamily: "'Poppins', sans-serif", color: ORANGE_DEEP }}>{pending.length}</p></div>
+        <div className="rounded-xl p-3" style={{ background: NAVY_TINT }}><p className="text-xs" style={{ color: INK_SOFT }}>Total à retenir sur les salaires</p><p className="text-2xl font-extrabold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP }}>{fmtMoney(outstanding)}</p></div>
+      </div>
+      {msg && <p className="text-xs mb-3" style={{ color: "#D64545" }}>{msg}</p>}
+
+      {pending.length > 0 && (
+        <div className="mb-5">
+          <p className="text-xs font-semibold mb-2" style={{ color: INK_SOFT }}>À traiter</p>
+          <ul className="space-y-3">
+            {pending.map((a) => (
+              <li key={a.id} className="rounded-xl border p-3" style={{ borderColor: "#E4E2EE" }}>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <p className="text-sm" style={{ color: INK }}><b>{a.employee}</b> demande <b>{fmtMoney(a.amount)}</b> <span className="text-xs" style={{ color: INK_SOFT }}>({a.date})</span></p>
+                </div>
+                <p className="text-xs mt-0.5" style={{ color: INK_SOFT }}>Motif : {a.reason}</p>
+                <div className="flex gap-2 mt-2 flex-wrap">
+                  <input value={notes[a.id] || ""} onChange={(e) => setNotes({ ...notes, [a.id]: e.target.value })} placeholder="Remarque (obligatoire si refus)" className="flex-1 min-w-[160px] rounded-lg px-3 py-2 text-xs outline-none border" style={{ borderColor: "#E4E2EE" }} />
+                  <button onClick={() => decide(a, "approved")} className="text-xs font-semibold px-3 py-2 rounded-lg text-white" style={{ background: "#1F7A45" }}>Approuver</button>
+                  <button onClick={() => decide(a, "refused")} className="text-xs font-semibold px-3 py-2 rounded-lg text-white" style={{ background: "#B93232" }}>Refuser</button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {approved.filter((a) => a.balance > 0).length > 0 && (
+        <div className="mb-5">
+          <p className="text-xs font-semibold mb-2" style={{ color: INK_SOFT }}>Retenues à faire sur salaire</p>
+          <ul className="space-y-2">
+            {approved.filter((a) => a.balance > 0).map((a) => (
+              <li key={a.id} className="flex items-center justify-between gap-2 flex-wrap text-xs" style={{ color: INK }}>
+                <span><b>{a.employee}</b> · avance de {fmtMoney(a.amount)} · reste <b>{fmtMoney(a.balance)}</b></span>
+                <span className="flex gap-1.5">
+                  <input type="number" min="0" step="any" value={repay[a.id] || ""} onChange={(e) => setRepay({ ...repay, [a.id]: e.target.value })} placeholder="Retenue (HTG)" className="w-32 rounded-lg px-2.5 py-1.5 text-xs outline-none border" style={{ borderColor: "#E4E2EE" }} />
+                  <button onClick={() => saveRepay(a)} className="font-semibold px-3 rounded-lg text-white" style={{ background: NAVY }}>Enregistrer</button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {states.length > 0 && (
+        <div>
+          <p className="text-xs font-semibold mb-2" style={{ color: INK_SOFT }}>Historique</p>
+          <ul className="space-y-1.5">
+            {states.map((a) => (
+              <li key={a.id} className="flex items-center justify-between gap-2 text-xs" style={{ color: INK }}>
+                <span>{a.date} · <b>{a.employee}</b> · {fmtMoney(a.amount)} · {a.reason}{a.status === "approved" ? ` · retenu ${fmtMoney(a.repaid)}` : ""}</span>
+                <AdvancePill status={a.status} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {states.length === 0 && <p className="text-sm" style={{ color: INK_SOFT }}>Aucune demande d'avance pour le moment.</p>}
+    </div>
+  );
+}
+
+/* ============================ NAVIGATION PAR ONGLETS ========================= */
+function TabBar({ tabs, active, onChange }) {
+  return (
+    <div className="sticky top-16 z-20 -mx-4 sm:mx-0 px-4 sm:px-0 py-2.5 mb-6" style={{ background: LINEN }}>
+      <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" style={{ scrollbarWidth: "none" }}>
+        {tabs.map((t) => {
+          const Icon = t.icon;
+          const on = active === t.id;
+          return (
+            <button
+              key={t.id}
+              role="tab"
+              aria-selected={on}
+              onClick={() => onChange(t.id)}
+              className="relative shrink-0 inline-flex items-center gap-2 px-4 rounded-full text-sm font-semibold transition-all min-h-[44px]"
+              style={{
+                background: on ? NAVY : "#FFFFFF",
+                color: on ? "#FFFFFF" : INK,
+                boxShadow: on ? "0 8px 18px -10px rgba(18,17,79,0.7)" : "0 1px 2px rgba(18,17,79,0.08)",
+              }}
+            >
+              <Icon size={16} style={{ color: on ? "#FFFFFF" : ORANGE_DEEP }} />
+              {t.label}
+              {t.badge > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold" style={{ background: on ? ORANGE : "#FCEADB", color: on ? "#FFFFFF" : ORANGE_DEEP }}>
+                  {t.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ====================== NETTOYAGE DES DONNÉES DE TEST ======================
+   Zone sensible du gérant : efface les données d'un module (définitif).
+   Il faut taper EFFACER pour confirmer. Les comptes employés, les PIN, les
+   tarifs et les réglages ne sont jamais touchés.
+--------------------------------------------------------------------------- */
+function DataCleanupPanel({ items }) {
+  const [word, setWord] = useState("");
+  const [done, setDone] = useState("");
+  const armed = word.trim().toUpperCase() === "EFFACER";
+  return (
+    <details className="bg-white rounded-2xl p-5" style={{ boxShadow: "0 1px 2px rgba(18,17,79,0.05)" }}>
+      <summary className="cursor-pointer font-bold flex items-center gap-2" style={{ fontFamily: "'Poppins', sans-serif", color: "#B93232" }}>
+        <Trash2 size={16} /> Nettoyer les données de test (zone sensible)
+      </summary>
+      <p className="text-xs mt-3 mb-3" style={{ color: INK_SOFT }}>
+        Efface définitivement toutes les données d'un module, par exemple après vos essais avant la mise en service. Cette action est irréversible. Les comptes employés, les PIN, les tarifs et les réglages ne sont pas touchés.
+      </p>
+      <input value={word} onChange={(e) => setWord(e.target.value)} placeholder="Tapez EFFACER pour débloquer les boutons" className="w-full sm:w-80 rounded-lg px-3 py-2 text-sm outline-none border mb-3" style={{ borderColor: armed ? "#B93232" : "#E4E2EE" }} />
+      <ul className="space-y-2">
+        {items.map((it) => (
+          <li key={it.label} className="flex items-center justify-between gap-2 text-sm" style={{ color: INK }}>
+            <span>{it.label} <span className="text-xs" style={{ color: INK_SOFT }}>({it.count} enregistrement{it.count > 1 ? "s" : ""})</span></span>
+            <button
+              disabled={!armed || it.count === 0}
+              onClick={async () => { await it.onClear(); setDone(`${it.label} : données effacées ✓`); setWord(""); }}
+              className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white disabled:opacity-30"
+              style={{ background: "#B93232" }}
+            >
+              Effacer
+            </button>
+          </li>
+        ))}
+      </ul>
+      {done && <p className="text-xs mt-3 font-semibold" style={{ color: "#1F7A45" }}>{done}</p>}
+    </details>
+  );
+}
+
 function TopNav({ view, setView }) {
   const tabs = [
     { id: "accueil", label: "Accueil", icon: Building2 },
@@ -2311,8 +2596,9 @@ function ChangeMyPin({ employee, onChange }) {
   );
 }
 
-function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, employees, setEmployees, stockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, holidayCfg }) {
+function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, employees, setEmployees, stockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, holidayCfg, advances, addAdvance }) {
   const [activeName, setActiveName] = useState("");
+  const [tab, setTab] = useState("travail");
 
   const myLogsToday = useMemo(() => {
     if (!activeName) return [];
@@ -2385,6 +2671,10 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
       .reduce((acc, g) => ({ received: acc.received + g.received, delivered: acc.delivered + g.delivered, amount: acc.amount + (g.amount || 0) }), { received: 0, delivered: 0, amount: 0 });
   }, [garmentLogs, activeName]);
 
+  const empStockNow = computeStock(stockProducts, stockMovements);
+  const empStockAlerts = stockProducts.filter((p) => p.active !== false && stockStatus(empStockNow[p.id] ?? 0, p.threshold) !== "ok").length;
+  const empPendingAdvances = activeName ? advanceStates(advances).filter((a) => a.employee === activeName && a.status === "pending").length : 0;
+
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-10 pb-16">
       <div className="flex items-center gap-2 mb-1">
@@ -2411,7 +2701,7 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
               onChange={(newPin) => setEmployees(employees.map((e) => (e.name === activeName ? { ...e, pin: newPin } : e)))}
             />
             <button
-              onClick={() => setActiveName("")}
+              onClick={() => { setActiveName(""); setTab("travail"); }}
               className="text-xs font-semibold"
               style={{ color: ORANGE_DEEP }}
             >
@@ -2425,7 +2715,23 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
       {activeName && <PettyCashAlertBanner entries={pettyCash} cfg={pettyConfig} />}
       {activeName && <HolidayAlertBanner cfg={holidayCfg} />}
 
-      {!activeName ? null : (
+      {activeName && (
+        <>
+          <div className="mt-6" />
+          <TabBar
+            active={tab}
+            onChange={setTab}
+            tabs={[
+              { id: "travail", label: "Pointage & vêtements", icon: Clock },
+              { id: "stock", label: "Stock", icon: Boxes, badge: empStockAlerts },
+              { id: "caisse", label: "Petite caisse", icon: Wallet },
+              { id: "avance", label: "Avance sur salaire", icon: Send, badge: empPendingAdvances },
+            ]}
+          />
+        </>
+      )}
+
+      {!activeName || tab !== "travail" ? null : (
         <div className="grid md:grid-cols-2 gap-6">
           {/* Punch clock */}
           <TicketCard accent={NAVY}>
@@ -2540,8 +2846,8 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
         </div>
       )}
 
-      {activeName && (
-        <div className="mt-6">
+      {activeName && tab === "stock" && (
+        <div>
           <StockEmployeePanel
             products={stockProducts}
             movements={stockMovements}
@@ -2551,9 +2857,15 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
         </div>
       )}
 
-      {activeName && (
-        <div className="mt-6">
+      {activeName && tab === "caisse" && (
+        <div>
           <PettyCashEmployeePanel entries={pettyCash} addEntry={addPettyCash} cfg={pettyConfig} employeeName={activeName} />
+        </div>
+      )}
+
+      {activeName && tab === "avance" && (
+        <div>
+          <AdvanceEmployeePanel events={advances} addEvent={addAdvance} employeeName={activeName} />
         </div>
       )}
     </div>
@@ -2561,11 +2873,12 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
 }
 
 /* ============================ TABLEAU DE BORD (Admin) ============================ */
-function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings, stockProducts, setStockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, setPettyConfig, payroll, addPayroll, payrollConfig, setPayrollConfig, hrLetters, addHrLetter }) {
+function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings, stockProducts, setStockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, setPettyConfig, payroll, addPayroll, payrollConfig, setPayrollConfig, hrLetters, addHrLetter, advances, addAdvance, setClockLogs, setGarmentLogs, clearers }) {
   const [unlocked, setUnlocked] = useState(false);
   const [pin, setPin] = useState("");
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState(false);
+  const [tab, setTab] = useState("apercu");
   const adminPin = settings?.adminPin || "2026";
 
   if (!unlocked) {
@@ -2605,14 +2918,23 @@ function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setP
     );
   }
 
+  const stockNow = computeStock(stockProducts, stockMovements);
+  const stockAlertCount = stockProducts.filter((p) => p.active !== false && stockStatus(stockNow[p.id] ?? 0, p.threshold) !== "ok").length;
+  const pendingAdvances = advanceStates(advances).filter((a) => a.status === "pending").length;
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-10 pb-16">
       <div className="flex items-center justify-between gap-2 mb-6 flex-wrap">
-        <div className="flex items-center gap-2">
-          <BarChart3 size={18} style={{ color: ORANGE_DEEP }} />
-          <h1 className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP, fontSize: "1.4rem" }}>
-            Tableau de bord — Surveillance &amp; contrôle
-          </h1>
+        <div>
+          <div className="flex items-center gap-2">
+            <BarChart3 size={18} style={{ color: ORANGE_DEEP }} />
+            <h1 className="font-bold" style={{ fontFamily: "'Poppins', sans-serif", color: NAVY_DEEP, fontSize: "1.4rem" }}>
+              Tableau de bord
+            </h1>
+          </div>
+          <p className="text-xs mt-0.5 capitalize" style={{ color: INK_SOFT }}>
+            {new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+          </p>
         </div>
         <ChangeAdminPin currentPin={adminPin} onChange={(newPin) => setSettings({ ...settings, adminPin: newPin })} />
       </div>
@@ -2626,48 +2948,78 @@ function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setP
         <PettyCashAlertBanner entries={pettyCash} cfg={pettyConfig} />
       </div>
 
-      <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6 mt-8">
-        <GarmentsChart garmentLogs={garmentLogs} />
-        <AttendancePanel clockLogs={clockLogs} />
-      </div>
+      <div className="mt-6" />
+      <TabBar
+        active={tab}
+        onChange={setTab}
+        tabs={[
+          { id: "apercu", label: "Vue d'ensemble", icon: BarChart3 },
+          { id: "demandes", label: "Demandes & pubs", icon: ClipboardList, badge: requests.filter((r) => r.status === "Nouveau").length },
+          { id: "stock", label: "Stock", icon: Boxes, badge: stockAlertCount },
+          { id: "caisse", label: "Caisse & avances", icon: Wallet, badge: pendingAdvances },
+          { id: "paie", label: "Paie & RH", icon: Users },
+          { id: "equipe", label: "Équipe & documents", icon: FileText },
+        ]}
+      />
 
-      <div className="mt-8">
-        <DailyReportPanel garmentLogs={garmentLogs} />
-      </div>
+      {tab === "apercu" && (
+        <div className="space-y-8">
+          <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6">
+            <GarmentsChart garmentLogs={garmentLogs} />
+            <AttendancePanel clockLogs={clockLogs} />
+          </div>
+          <DailyReportPanel garmentLogs={garmentLogs} />
+        </div>
+      )}
 
-      <div className="mt-8">
+      {tab === "demandes" && (
+        <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6">
+          <RequestsPanel requests={requests} setRequests={setRequests} />
+          <PromosPanel promos={promos} setPromos={setPromos} />
+        </div>
+      )}
+
+      {tab === "stock" && (
         <StockPanel
           products={stockProducts}
           setProducts={setStockProducts}
           movements={stockMovements}
           addMovement={addStockMovement}
         />
-      </div>
+      )}
 
-      <div className="mt-8">
-        <PettyCashPanel entries={pettyCash} addEntry={addPettyCash} cfg={pettyConfig} setCfg={setPettyConfig} />
-      </div>
+      {tab === "caisse" && (
+        <div className="space-y-8">
+          <PettyCashPanel entries={pettyCash} addEntry={addPettyCash} cfg={pettyConfig} setCfg={setPettyConfig} />
+          <AdvancePanel events={advances} addEvent={addAdvance} />
+        </div>
+      )}
 
-      <div className="mt-8">
-        <PayrollPanel employees={employees} entries={payroll} addEntry={addPayroll} cfg={payrollConfig} setCfg={setPayrollConfig} />
-      </div>
+      {tab === "paie" && (
+        <div className="space-y-8">
+          <PayrollPanel employees={employees} entries={payroll} addEntry={addPayroll} cfg={payrollConfig} setCfg={setPayrollConfig} />
+          <HrLettersPanel employees={employees} entries={hrLetters} addEntry={addHrLetter} />
+        </div>
+      )}
 
-      <div className="mt-8">
-        <HrLettersPanel employees={employees} entries={hrLetters} addEntry={addHrLetter} />
-      </div>
-
-      <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6 mt-8">
-        <RequestsPanel requests={requests} setRequests={setRequests} />
-        <PromosPanel promos={promos} setPromos={setPromos} />
-      </div>
-
-      <div className="mt-8">
-        <EmployeesPanel employees={employees} setEmployees={setEmployees} />
-      </div>
-
-      <div className="mt-8">
-        <DocumentsRHPanel />
-      </div>
+      {tab === "equipe" && (
+        <div className="space-y-8">
+          <EmployeesPanel employees={employees} setEmployees={setEmployees} />
+          <DocumentsRHPanel />
+          <DataCleanupPanel
+            items={[
+              { label: "Pointages", count: clockLogs.length, onClear: () => setClockLogs([]) },
+              { label: "Vêtements et recettes", count: garmentLogs.length, onClear: () => setGarmentLogs([]) },
+              { label: "Demandes clients (et fiches)", count: requests.length, onClear: () => setRequests([]) },
+              { label: "Stock (produits et mouvements)", count: stockProducts.length + stockMovements.length, onClear: async () => { await setStockProducts([]); await clearers.clearStockMovements(); } },
+              { label: "Petite caisse", count: pettyCash.length, onClear: clearers.clearPettyCash },
+              { label: "Paie du presseur (tarifs conservés)", count: payroll.length, onClear: clearers.clearPayroll },
+              { label: "Lettres disciplinaires", count: hrLetters.length, onClear: clearers.clearHrLetters },
+              { label: "Avances sur salaire", count: advances.length, onClear: clearers.clearAdvances },
+            ]}
+          />
+        </div>
+      )}
     </div>
   );
 }
