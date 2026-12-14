@@ -474,8 +474,6 @@ export default function EleganceSystem() {
           setPayrollConfig={setPayrollConfig}
           hrLetters={hrLetters}
           addHrLetter={addHrLetter}
-          holidayCfg={holidayCfg}
-          setHolidayCfg={setHolidayCfg}
         />
       )}
       <Footer />
@@ -2544,7 +2542,7 @@ function EmployeView({ clockLogs, setClockLogs, garmentLogs, setGarmentLogs, emp
 }
 
 /* ============================ TABLEAU DE BORD (Admin) ============================ */
-function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings, stockProducts, setStockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, setPettyConfig, payroll, addPayroll, payrollConfig, setPayrollConfig, hrLetters, addHrLetter, holidayCfg, setHolidayCfg }) {
+function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setPromos, employees, setEmployees, settings, setSettings, stockProducts, setStockProducts, stockMovements, addStockMovement, pettyCash, addPettyCash, pettyConfig, setPettyConfig, payroll, addPayroll, payrollConfig, setPayrollConfig, hrLetters, addHrLetter }) {
   const [unlocked, setUnlocked] = useState(false);
   const [pin, setPin] = useState("");
   const [showPin, setShowPin] = useState(false);
@@ -2637,10 +2635,6 @@ function AdminView({ requests, setRequests, clockLogs, garmentLogs, promos, setP
 
       <div className="mt-8">
         <HrLettersPanel employees={employees} entries={hrLetters} addEntry={addHrLetter} />
-      </div>
-
-      <div className="mt-8">
-        <HolidaysPanel cfg={holidayCfg} setCfg={setHolidayCfg} />
       </div>
 
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-6 mt-8">
