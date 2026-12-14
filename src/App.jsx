@@ -1631,6 +1631,25 @@ function daysBetween(fromStr, toStr) {
   return Math.round((new Date(toStr + "T00:00:00") - new Date(fromStr + "T00:00:00")) / 86400000);
 }
 
+/* Ligne discrète toujours visible : prochain jour férié (même loin), pour que
+   l'information existe en permanence, en dehors des fenêtres d'alerte. */
+function NextHolidayLine({ cfg, today, className = "" }) {
+  const y = Number(today.slice(0, 4));
+  const next = allHolidays(cfg, y, y + 1)
+    .filter((h) => !h.off && h.date >= today)
+    .map((h) => ({ ...h, in: daysBetween(today, h.date) }))[0];
+  if (!next) return null;
+  return (
+    <div className={`rounded-2xl p-3 text-sm flex items-start gap-2 ${className}`} style={{ background: "#F6F5FB", border: "1px solid #E4E2EE" }}>
+      <CalendarDays size={16} className="mt-0.5 shrink-0" style={{ color: NAVY }} />
+      <span style={{ color: INK }}>
+        <b>Prochain jour férié : {next.name}</b> — {new Date(next.date + "T00:00:00").toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}
+        {next.in > 0 ? ` (dans ${next.in} jour${next.in > 1 ? "s" : ""})` : ""}. Horaire des jours fériés : {HOLIDAY_HOURS}.
+      </span>
+    </div>
+  );
+}
+
 function HolidayAlertBanner({ cfg }) {
   const [today, setToday] = useState(localDateStr(new Date()));
   useEffect(() => {
@@ -1642,7 +1661,7 @@ function HolidayAlertBanner({ cfg }) {
     .filter((h) => !h.off)
     .map((h) => ({ ...h, in: daysBetween(today, h.date) }))
     .filter((h) => h.in >= 0 && h.in <= 2);
-  if (near.length === 0) return null;
+  if (near.length === 0) return <NextHolidayLine cfg={cfg} today={today} className="mt-6" />;
   const label = (n) => (n === 0 ? "AUJOURD'HUI" : n === 1 ? "DEMAIN (dans 24 h)" : "Dans 48 h");
   return (
     <div className="mt-6 space-y-2">
@@ -1670,7 +1689,7 @@ function HolidayPublicNotice({ cfg }) {
     .filter((h) => !h.off)
     .map((h) => ({ ...h, in: daysBetween(today, h.date) }))
     .filter((h) => h.in >= 0 && h.in <= HOLIDAY_PUBLIC_DAYS_AHEAD);
-  if (next.length === 0) return null;
+  if (next.length === 0) return <NextHolidayLine cfg={cfg} today={today} className="mb-5" />;
   return (
     <div className="mb-5 space-y-2">
       {next.map((h) => (
