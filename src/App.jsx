@@ -423,7 +423,7 @@ export default function EleganceSystem() {
 
   return (
     <div className="min-h-screen w-full" style={{ background: LINEN, color: INK, fontFamily: "'Inter', sans-serif" }}>
-      <style>{FONT_IMPORT}</style>
+      <style>{FONT_IMPORT + " input, select, textarea { min-width: 0; }"}</style>
       <TopNav view={view} setView={setView} />
       {view === "accueil" && (
         <AccueilView
@@ -827,13 +827,13 @@ function StockPanel({ products, setProducts, movements, addMovement }) {
       <StockAlertList products={products} stock={stock} />
 
       {/* Nouveau produit */}
-      <form onSubmit={createProduct} className="grid sm:grid-cols-[1.4fr_1fr_1fr_1fr_1fr_auto] gap-2 mb-5">
-        <input value={name} onChange={(e) => { setName(e.target.value); setErr(""); }} placeholder="Nouveau produit (ex. Détergent)" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
-        <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="Unité (litres, sacs…)" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
-        <input type="number" min="0" step="any" value={initial} onChange={(e) => setInitial(e.target.value)} placeholder="Stock initial" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
-        <input type="number" min="0" step="any" value={packSize} onChange={(e) => setPackSize(e.target.value)} placeholder="Unités / caisse" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
-        <input type="number" min="0" step="any" value={threshold} onChange={(e) => setThreshold(e.target.value)} placeholder="Seuil d'alerte" className="rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
-        <button type="submit" className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold text-white" style={{ background: NAVY }}>
+      <form onSubmit={createProduct} className="grid grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1fr_1fr_auto] gap-2 mb-5">
+        <input value={name} onChange={(e) => { setName(e.target.value); setErr(""); }} placeholder="Nouveau produit (ex. Détergent)" className="col-span-2 lg:col-span-1 w-full min-w-0 rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="Unité (litres, sacs…)" className="w-full min-w-0 rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <input type="number" min="0" step="any" value={initial} onChange={(e) => setInitial(e.target.value)} placeholder="Stock initial" className="w-full min-w-0 rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <input type="number" min="0" step="any" value={packSize} onChange={(e) => setPackSize(e.target.value)} placeholder="Unités / caisse" className="w-full min-w-0 rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <input type="number" min="0" step="any" value={threshold} onChange={(e) => setThreshold(e.target.value)} placeholder="Seuil d'alerte" className="w-full min-w-0 rounded-lg px-3 py-2 text-sm outline-none border" style={{ borderColor: "#E4E2EE" }} />
+        <button type="submit" className="col-span-2 lg:col-span-1 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold text-white" style={{ background: NAVY }}>
           <Plus size={14} /> Ajouter
         </button>
       </form>
@@ -1980,8 +1980,8 @@ function AdvancePanel({ events, addEvent }) {
 /* ============================ NAVIGATION PAR ONGLETS ========================= */
 function TabBar({ tabs, active, onChange }) {
   return (
-    <div className="sticky top-16 z-20 -mx-4 sm:mx-0 px-4 sm:px-0 py-2.5 mb-6" style={{ background: LINEN }}>
-      <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" style={{ scrollbarWidth: "none" }}>
+    <div className="sm:sticky top-16 z-20 -mx-4 sm:mx-0 px-4 sm:px-0 py-2.5 mb-6" style={{ background: LINEN }}>
+      <div className="flex flex-wrap gap-2" role="tablist">
         {tabs.map((t) => {
           const Icon = t.icon;
           const on = active === t.id;
@@ -1991,7 +1991,7 @@ function TabBar({ tabs, active, onChange }) {
               role="tab"
               aria-selected={on}
               onClick={() => onChange(t.id)}
-              className="relative shrink-0 inline-flex items-center gap-2 px-4 rounded-full text-sm font-semibold transition-all min-h-[44px]"
+              className="relative inline-flex items-center gap-2 px-4 rounded-full text-sm font-semibold transition-all min-h-[44px]"
               style={{
                 background: on ? NAVY : "#FFFFFF",
                 color: on ? "#FFFFFF" : INK,
